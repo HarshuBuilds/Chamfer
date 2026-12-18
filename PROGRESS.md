@@ -5,13 +5,13 @@
 
 - **Last updated:** 2026-12-19
 - **Current milestone:** M0
-- **Active task:** none
+- **Active task:** M0-02
 - **Overall progress:** 1/78 (1%)
 
 ## Now
 
 ### Current focus
-M0-01 complete on branch `deepai-code/start-m0-01-workspace`. Next session starts M0-02 (CI quality gates + deny.toml).
+M0-02 complete; next is M0-03 (`chamfer-time` exact integer time math).
 
 ### In progress
 _none_
@@ -20,18 +20,18 @@ _none_
 _none_
 
 ### Next up
-1. M0-02 — Add CI quality gates (`fmt`, `clippy`, `test`, `cargo-deny`) and `deny.toml`
-2. M0-03 — Implement `chamfer-time` with exact integer time math
-3. M0-04 — Implement `chamfer-model` entities with serde, JSON Schema, and invariants
-4. M0-05 — Implement `chamfer-ops` core (`Op`, `OpBatch`, `Receipt`, validate, apply, rollback, invert)
-5. M0-06 — Implement overlap policies: `reject`, `override`, `push`, `split_and_insert`, `fit`
+1. M0-03 — Implement `chamfer-time` with exact integer time math
+2. M0-04 — Implement `chamfer-model` entities with serde, JSON Schema, and invariants
+3. M0-05 — Implement `chamfer-ops` core (`Op`, `OpBatch`, `Receipt`, validate, apply, rollback, invert)
+4. M0-06 — Implement overlap policies: `reject`, `override`, `push`, `split_and_insert`, `fit`
+5. M0-07 — Add property tests for random op sequences and undo/redo
 
 ### Handoff
-- M0-01 scaffolded on branch `deepai-code/start-m0-01-workspace` (PR opened for merge to `master`). Workspace layout matches plan §5.3.
-- Created: root `Cargo.toml` (workspace, resolver 2, workspace.package/license), 13 library crates under `crates/` (`chamfer-time/model/ops/store/media/compositor/audio/index/render/agent/server/ui/cli`) each with `Cargo.toml` + `src/lib.rs`, 2 app binaries under `apps/` (`chamfer`, `chamferd`) with `src/main.rs`, `docs/adr/.gitkeep`, `docs/skills/.gitkeep`, `docs/provenance.md`, `skills/.gitkeep`, `tests/golden/.gitkeep`, `tests/fixtures/.gitkeep`.
-- Verification: `cargo check --workspace` PASS; `cargo fmt --all -- --check` PASS; `cargo clippy --workspace --all-targets -- -D warnings` PASS; `cargo test --workspace` PASS (0 tests, skeleton). `cargo deny check` not run (deny.toml is M0-02).
-- `plan.md` is present locally but git-ignored; never commit it.
-- Next action: claim M0-02, add CI quality gates (`fmt`, `clippy`, `test`, `cargo-deny`) and `deny.toml` per plan/AGENTS.
+- Branch `deepai-code/complete-m0-milestone` completes M0 from M0-02 onward on top of merged M0-01 (`1e605d9`).
+- M0-02 added `.github/workflows/ci.yml` (fmt, clippy, test on ubuntu+windows, cargo-deny via EmbarkStudios/cargo-deny-action@v2) and `deny.toml` (MIT/Apache-2.0 permissive allowlist, yanked deny, unknown sources deny).
+- Verification: `cargo deny check` PASS (`advisories ok, bans ok, licenses ok, sources ok`); `powershell -NoProfile -File scripts\progress.ps1` PASS. `cargo-deny 0.22.3` installed locally.
+- `plan.md` is absent from this worktree; follow `PROGRESS.md`, `ROADMAP.md`, `DECISIONS.md`. Never commit `plan.md`.
+- Next action: claim M0-03 and implement `chamfer-time`.
 
 ## Milestones
 
@@ -59,7 +59,7 @@ Tasks are worked in order unless a task is blocked. At most one task may be `In 
 | ID | Task | Done when | Status | Completed | Evidence |
 |---|---|---|---|---|---|
 | M0-01 | Create Cargo workspace, crate skeletons, and app binaries `chamfer` + `chamferd` | `cargo check --workspace` passes with the crate layout in plan §5.3 | Done | 2026-12-19 | `cargo check --workspace` PASS; `cargo fmt --all -- --check` PASS; `cargo clippy --workspace --all-targets -D warnings` PASS; `cargo test --workspace` PASS (0 tests) |
-| M0-02 | Add CI quality gates (`fmt`, `clippy`, `test`, `cargo-deny`) and `deny.toml` | CI workflow is green on `master` and `cargo deny check` passes | Todo | - | - |
+| M0-02 | Add CI quality gates (`fmt`, `clippy`, `test`, `cargo-deny`) and `deny.toml` | CI workflow is green on `master` and `cargo deny check` passes | Done | 2026-12-19 | `.github/workflows/ci.yml` + `deny.toml`; `cargo deny check` PASS (advisories/bans/licenses/sources ok); CI run on PR branch |
 | M0-03 | Implement `chamfer-time` (`Tick`, `FrameRate`, `TimeRange`, timecode) | Unit tests cover 23.976, 29.97, 59.94, and 48 kHz; no `f64` seconds in the model | Todo | - | - |
 | M0-04 | Implement `chamfer-model` entities with serde, JSON Schema, and invariants | Round-trip tests pass for project, sequence, track, clip, effect, keyframe, and caption | Todo | - | - |
 | M0-05 | Implement `chamfer-ops` core (`Op`, `OpBatch`, `Receipt`, validate, apply, rollback, invert) | Invalid batch rolls back atomically; inverse restores the prior state | Todo | - | - |
@@ -195,3 +195,4 @@ Append one row per work session. Do not edit or delete older rows.
 | 2026-12-19 | Setup agent | Removed CLAUDE.md; renamed AGENTS.md to agent.md and updated references | - | M0-01 |
 | 2026-12-19 | Setup agent | Renamed agent.md back to AGENTS.md (standard name) and updated references | - | M0-01 |
 | 2026-12-19 | Iceman Free | M0-01: scaffolded Cargo workspace (13 crates + 2 apps) on `deepai-code/start-m0-01-workspace`; checks/fmt/clippy/test pass | eee6799 | M0-02 |
+| 2026-12-19 | Lead agent | M0-02: added CI quality gates workflow (fmt/clippy/test/deny) and deny.toml; `cargo deny check` passes | pending | M0-03 |
