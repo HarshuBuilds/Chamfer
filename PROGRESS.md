@@ -194,4 +194,4 @@ Append one row per work session. Do not edit or delete older rows.
 | 2026-12-19 | Setup agent | Initialized repo workflow: agent.md, PROGRESS.md, ROADMAP.md, DECISIONS.md, licenses, progress validator, CI | - | M0-01 |
 | 2026-12-19 | Setup agent | Removed CLAUDE.md; renamed AGENTS.md to agent.md and updated references | - | M0-01 |
 | 2026-12-19 | Setup agent | Renamed agent.md back to AGENTS.md (standard name) and updated references | - | M0-01 |
-| 2026-12-19 | Iceman Free | M0-01: scaffolded Cargo workspace (13 crates + 2 apps) on `deepai-code/start-m0-01-workspace`; checks/fmt/clippy/test pass | - | M0-02 |
+| 2026-12-19 | Iceman Free | M0-01: scaffolded Cargo workspace (13 crates + 2 apps) on `deepai-code/start-m0-01-workspace`; checks/fmt/clippy/test pass | eee6799 | M0-02 |
