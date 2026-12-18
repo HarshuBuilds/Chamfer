@@ -149,6 +149,15 @@ version = "0.1.0"
 [[package]]
 name = "chamfer-store"
 version = "0.1.0"
+dependencies = [
+ "chamfer-model",
+ "chamfer-ops",
+ "chamfer-time",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "chamfer-time"

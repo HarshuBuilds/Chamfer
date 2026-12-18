@@ -5,33 +5,33 @@
 
 - **Last updated:** 2026-12-19
 - **Current milestone:** M0
-- **Active task:** M0-08
+- **Active task:** M0-09
 - **Overall progress:** 1/78 (1%)
 
 ## Now
 
 ### Current focus
-M0-08: implement `chamfer-store` bundle (`.chamfer`), atomic save, autosave, crash journal, schema version, migrations.
+M0-09: implement `chamfer-cli` commands `init`, `import`, `probe`, `add-clip`, `split`, `trim`, `inspect`, `undo`, `redo` with human and `--json` output.
 
 ### In progress
-M0-08 — writing bundle storage with journal/oplog recovery, migration v0→v1, autosave, and forced-kill tests.
+M0-09 — building clap CLI over `chamfer-store::Bundle` and `chamfer-ops::Engine` with duration/time parsing and integration tests.
 
 ### Blocked
 _none_
 
 ### Next up
-1. M0-09 — Implement `chamfer-cli` commands: `init`, `import`, `probe`, `add-clip`, `split`, `trim`, `inspect`, `undo`, `redo`, with `--json`
-2. M0-10 — Implement OTIO export with a fixture round-trip test
-3. M0-11 — Add end-to-end CLI scenario test (3 clips, split/trim, undo/redo, kill/reopen, OTIO)
-4. M0-12 — Record the M0 gate demo (30 s terminal clip) and gate evidence
+1. M0-10 — Implement OTIO export with a fixture round-trip test
+2. M0-11 — Add end-to-end CLI scenario test (3 clips, split/trim, undo/redo, kill/reopen, OTIO)
+3. M0-12 — Record the M0 gate demo (30 s terminal clip) and gate evidence
 
 ### Handoff
 - Branch `deepai-code/complete-m0-milestone` completes M0 from M0-02 onward on top of merged M0-01 (`1e605d9`).
-- Completed: M0-02 CI+deny, M0-03 `chamfer-time` (13 tests), M0-04 `chamfer-model` (8 tests), M0-05 ops core + M0-06 overlap policies (16 unit tests), M0-07 property tests (proptest 1,000 cases + deterministic 1,000-sequence sweep; 2 integration tests, `cargo test -p chamfer-ops` 18 passed).
-- `chamfer-ops::Engine` API: `new`, `from_parts`, `project`, `revision`, `undo_stack`, `redo_stack`, `apply`, `undo`, `redo`; plus `Op`, `OpBatch`, `Receipt`, `ActionKind`, `HistoryEntry`, `OverlapPolicy`, `apply_batch`, `validate_batch`, `invert_batch`.
+- Completed: M0-02 CI+deny, M0-03 `chamfer-time` (13 tests), M0-04 `chamfer-model` (8 tests), M0-05/06 `chamfer-ops` (16 unit tests), M0-07 property tests (2 integration tests, 1,000 proptest cases + deterministic sweep), M0-08 `chamfer-store` (8 unit + 3 forced-kill integration tests).
+- `chamfer-store::Bundle` API: `create(path, Project)`, `open(path)`, `path`, `engine`, `project`, `revision`, `entries`, `apply(OpBatch)`, `undo`, `redo`, `autosave`. Layout: `project.json` (`{schema_version, revision, project}`), `history/oplog.json`, `history/journal.json`, `autosave/project.json`, plus cache/proxies/thumbs/waveforms/logs dirs. Commit protocol journal→snapshot→oplog→autosave→remove journal, atomic temp+fsync+rename. Debug-only crash injection via `CHAMFER_TEST_CRASH_AT`, helper binary `chamfer-store-crash-helper`.
+- Verification: `cargo test -p chamfer-store` — 8 unit + 3 integration passed; forced kill at after_journal/after_snapshot/after_oplog/after_autosave reopens with zero lost batches and reusable undo/redo; v0→v1 migration and autosave fallback tested; clippy/fmt PASS.
 - Environment: `pwsh` is not installed; use `powershell -NoProfile -File scripts\progress.ps1` (Windows PowerShell 5.1). `cargo-deny 0.22.3` is installed.
 - `plan.md` is absent from this worktree; follow `PROGRESS.md`, `ROADMAP.md`, `DECISIONS.md`.
-- Next action: M0-08 `chamfer-store`, then M0-09 CLI + M0-10 OTIO.
+- Next action: M0-09 CLI implementation then M0-10 OTIO export.
 
 ## Milestones
 
@@ -65,8 +65,8 @@ Tasks are worked in order unless a task is blocked. At most one task may be `In 
 | M0-05 | Implement `chamfer-ops` core (`Op`, `OpBatch`, `Receipt`, validate, apply, rollback, invert) | Invalid batch rolls back atomically; inverse restores the prior state | Done | 2026-12-19 | `cargo test -p chamfer-ops` — 16 passed (atomic rollback, stale revision, invert/undo/redo, typed ops); clippy/fmt PASS |
 | M0-06 | Implement overlap policies: `reject`, `override`, `push`, `split_and_insert`, `fit` | Each policy has unit tests and preserves track invariants | Done | 2026-12-19 | 5 policy unit tests + random insertion invariant sweep in `chamfer-ops` (16 total passed); undo restores exact prior state |
 | M0-07 | Add property tests for random op sequences and undo/redo | 1,000 generated sequences preserve invariants and undo restores state | Done | 2026-12-19 | `cargo test -p chamfer-ops` — 2 integration property tests passed (proptest `cases: 1000` + deterministic 1,000-sequence LCG sweep; invariants + undo/redo restore) |
-| M0-08 | Implement `chamfer-store` bundle (`.chamfer`), atomic save, autosave, crash journal, schema version, migrations | Forced-kill test reopens with zero lost committed batches | In Progress | - | - |
-| M0-09 | Implement `chamfer-cli` commands: `init`, `import`, `probe`, `add-clip`, `split`, `trim`, `inspect`, `undo`, `redo`, with `--json` | Every command has integration tests plus human and JSON output | Todo | - | - |
+| M0-08 | Implement `chamfer-store` bundle (`.chamfer`), atomic save, autosave, crash journal, schema version, migrations | Forced-kill test reopens with zero lost committed batches | Done | 2026-12-19 | `cargo test -p chamfer-store` — 8 unit + 3 forced-kill integration tests passed (kill at 4 save points, zero lost batches, journal replay, autosave fallback, v0→v1 migration) |
+| M0-09 | Implement `chamfer-cli` commands: `init`, `import`, `probe`, `add-clip`, `split`, `trim`, `inspect`, `undo`, `redo`, with `--json` | Every command has integration tests plus human and JSON output | In Progress | - | - |
 | M0-10 | Implement OTIO export with a fixture round-trip test | Exported `.otio` parses and matches clips, tracks, and ranges | Todo | - | - |
 | M0-11 | Add end-to-end CLI scenario test (3 clips, split/trim, undo/redo, kill/reopen, OTIO) | Test runs in CI and passes consistently | Todo | - | - |
 | M0-12 | Record the M0 gate demo (30 s terminal clip) and gate evidence | Demo shows scripted 3-clip cut, undo/redo, crash replay, and OTIO export | Todo | - | - |
@@ -199,4 +199,5 @@ Append one row per work session. Do not edit or delete older rows.
 | 2026-12-19 | Lead agent | M0-03: implemented `chamfer-time` exact integer ticks, rational frame rates, timecode and sample rates; 13 tests pass | 9e574f0 | M0-04 |
 | 2026-12-19 | Lead agent | M0-04: implemented `chamfer-model` entities, JSON Schema generation, and invariant validation; 8 tests pass | 7d39744 | M0-05 |
 | 2026-12-19 | Lead agent | M0-05+M0-06: implemented typed ops, atomic batches, receipt, invert/undo/redo, and all five overlap policies; 16 ops tests pass | 457afa4 | M0-07 |
-| 2026-12-19 | Lead agent | M0-07: added proptest + deterministic 1,000-sequence invariant and undo/redo property tests | pending | M0-08 |
+| 2026-12-19 | Lead agent | M0-07: added proptest + deterministic 1,000-sequence invariant and undo/redo property tests | 36f2d9d | M0-08 |
+| 2026-12-19 | Lead agent | M0-08: implemented crash-safe `.chamfer` bundle store with journal replay, autosave, migrations, and forced-kill tests | pending | M0-09 |
