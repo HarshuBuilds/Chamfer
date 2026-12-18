@@ -1,0 +1,234 @@
+{
+  "OTIO_SCHEMA": "Timeline.1",
+  "global_start_time": null,
+  "metadata": {
+    "chamfer": {
+      "duration_ticks": 2540160000000,
+      "frame_rate_den": 1,
+      "frame_rate_num": 30,
+      "height": 1080,
+      "project_id": "project-1",
+      "sequence_id": "seq-1",
+      "sequence_name": "Main",
+      "width": 1920
+    }
+  },
+  "name": "Otio Fixture",
+  "tracks": {
+    "OTIO_SCHEMA": "Stack.1",
+    "children": [
+      {
+        "OTIO_SCHEMA": "Track.1",
+        "children": [
+          {
+            "OTIO_SCHEMA": "Clip.2",
+            "media_reference": {
+              "OTIO_SCHEMA": "ExternalReference.1",
+              "available_range": {
+                "OTIO_SCHEMA": "TimeRange.1",
+                "duration": {
+                  "OTIO_SCHEMA": "RationalTime.1",
+                  "rate": 30.0,
+                  "value": 600.0
+                },
+                "start_time": {
+                  "OTIO_SCHEMA": "RationalTime.1",
+                  "rate": 30.0,
+                  "value": 0.0
+                }
+              },
+              "metadata": {
+                "chamfer": {
+                  "asset_id": "asset-1",
+                  "kind": "video"
+                }
+              },
+              "target_url": "media/one.mp4"
+            },
+            "metadata": {
+              "chamfer": {
+                "asset_id": "asset-1",
+                "clip_id": "clip-1",
+                "duration_ticks": 1016064000000,
+                "effect_count": 0,
+                "keyframe_count": 0,
+                "source_start_ticks": 0,
+                "start_ticks": 0
+              }
+            },
+            "name": "Opening",
+            "source_range": {
+              "OTIO_SCHEMA": "TimeRange.1",
+              "duration": {
+                "OTIO_SCHEMA": "RationalTime.1",
+                "rate": 30.0,
+                "value": 120.0
+              },
+              "start_time": {
+                "OTIO_SCHEMA": "RationalTime.1",
+                "rate": 30.0,
+                "value": 0.0
+              }
+            }
+          },
+          {
+            "OTIO_SCHEMA": "Gap.1",
+            "name": "",
+            "source_range": {
+              "OTIO_SCHEMA": "TimeRange.1",
+              "duration": {
+                "OTIO_SCHEMA": "RationalTime.1",
+                "rate": 30.0,
+                "value": 60.0
+              },
+              "start_time": {
+                "OTIO_SCHEMA": "RationalTime.1",
+                "rate": 30.0,
+                "value": 0.0
+              }
+            }
+          },
+          {
+            "OTIO_SCHEMA": "Clip.2",
+            "media_reference": {
+              "OTIO_SCHEMA": "ExternalReference.1",
+              "available_range": {
+                "OTIO_SCHEMA": "TimeRange.1",
+                "duration": {
+                  "OTIO_SCHEMA": "RationalTime.1",
+                  "rate": 30.0,
+                  "value": 600.0
+                },
+                "start_time": {
+                  "OTIO_SCHEMA": "RationalTime.1",
+                  "rate": 30.0,
+                  "value": 0.0
+                }
+              },
+              "metadata": {
+                "chamfer": {
+                  "asset_id": "asset-2",
+                  "kind": "video"
+                }
+              },
+              "target_url": "media/two.mp4"
+            },
+            "metadata": {
+              "chamfer": {
+                "asset_id": "asset-2",
+                "clip_id": "clip-2",
+                "duration_ticks": 1016064000000,
+                "effect_count": 0,
+                "keyframe_count": 0,
+                "source_start_ticks": 0,
+                "start_ticks": 1524096000000
+              }
+            },
+            "name": "Middle",
+            "source_range": {
+              "OTIO_SCHEMA": "TimeRange.1",
+              "duration": {
+                "OTIO_SCHEMA": "RationalTime.1",
+                "rate": 30.0,
+                "value": 120.0
+              },
+              "start_time": {
+                "OTIO_SCHEMA": "RationalTime.1",
+                "rate": 30.0,
+                "value": 0.0
+              }
+            }
+          }
+        ],
+        "enabled": true,
+        "kind": "Video",
+        "metadata": {
+          "chamfer": {
+            "track_id": "V1",
+            "track_kind": "video"
+          }
+        },
+        "name": "V1"
+      },
+      {
+        "OTIO_SCHEMA": "Track.1",
+        "children": [
+          {
+            "OTIO_SCHEMA": "Clip.2",
+            "media_reference": {
+              "OTIO_SCHEMA": "ExternalReference.1",
+              "available_range": {
+                "OTIO_SCHEMA": "TimeRange.1",
+                "duration": {
+                  "OTIO_SCHEMA": "RationalTime.1",
+                  "rate": 30.0,
+                  "value": 600.0
+                },
+                "start_time": {
+                  "OTIO_SCHEMA": "RationalTime.1",
+                  "rate": 30.0,
+                  "value": 0.0
+                }
+              },
+              "metadata": {
+                "chamfer": {
+                  "asset_id": "asset-1",
+                  "kind": "video"
+                }
+              },
+              "target_url": "media/one.mp4"
+            },
+            "metadata": {
+              "chamfer": {
+                "asset_id": "asset-1",
+                "clip_id": "clip-a",
+                "duration_ticks": 2540160000000,
+                "effect_count": 0,
+                "keyframe_count": 0,
+                "source_start_ticks": 0,
+                "start_ticks": 0
+              }
+            },
+            "name": "Music",
+            "source_range": {
+              "OTIO_SCHEMA": "TimeRange.1",
+              "duration": {
+                "OTIO_SCHEMA": "RationalTime.1",
+                "rate": 30.0,
+                "value": 300.0
+              },
+              "start_time": {
+                "OTIO_SCHEMA": "RationalTime.1",
+                "rate": 30.0,
+                "value": 0.0
+              }
+            }
+          }
+        ],
+        "enabled": true,
+        "kind": "Audio",
+        "metadata": {
+          "chamfer": {
+            "track_id": "A1",
+            "track_kind": "audio"
+          }
+        },
+        "name": "A1"
+      },
+      {
+        "OTIO_SCHEMA": "Track.1",
+        "children": [],
+        "enabled": true,
+        "kind": "Video",
+        "metadata": {
+          "chamfer": {
+            "track_id": "C1",
+            "track_kind": "caption"
+          }
+        },
+        "name": "C1"
+      }
+    ],
+    "name": "tracks"
+  }
+}

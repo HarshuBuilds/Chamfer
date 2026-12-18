@@ -14,8 +14,9 @@ A video editor built around one idea: **an agent should be able to work like an 
 
 ## Status
 
-**Foundation — pre-implementation.** The architecture plan, roadmap, and agent workflow are in place. The next milestone is **M0 — Foundation**: Cargo workspace, exact integer time, typed model and ops, project store, CLI, and OTIO export.
+**Foundation complete (M0).** The Cargo workspace, exact integer time, typed model and ops, crash-safe project store, CLI, OTIO export, and the M0 gate demo are in place. The next milestone is **M1 — Render core**: media probing/decoding, wgpu compositor, effects, text, audio mix, and MP4 export.
 
+- **M0 gate demo:** [docs/demos/m0-gate.md](docs/demos/m0-gate.md)
 - **Live status and next task:** [PROGRESS.md](PROGRESS.md)
 - **Milestones and exit gates:** [ROADMAP.md](ROADMAP.md)
 - **Locked architecture decisions:** [DECISIONS.md](DECISIONS.md)
@@ -146,13 +147,29 @@ chamfer/
 
 ## Building
 
-There is no runnable build yet. M0 creates the Cargo workspace. Planned requirements:
+The Cargo workspace builds today with Rust stable (edition 2024). Planned requirements and current scope:
 
-- Rust stable (edition 2024)
-- FFmpeg and ffprobe on `PATH` (from M1 onward)
+- Rust stable (edition 2024) — M0 works with no external media tools
+- FFmpeg and ffprobe on `PATH` (required from M1 onward)
 - Windows 10/11 first; macOS and Linux after the alpha
 
-Build and test commands will be added here once the workspace lands.
+```powershell
+# Build, test, and lint the workspace
+cargo build -p chamfer
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+
+# Try the M0 CLI
+target\debug\chamfer --help
+target\debug\chamfer init Sample.chamfer --name "Sample" --fps 30
+
+# Reproducible M0 gate demo (3-clip cut, undo/redo, crash replay, OTIO export)
+powershell -NoProfile -File scripts\demo-m0.ps1
+```
+
+See [docs/demos/m0-gate.md](docs/demos/m0-gate.md) for the captured transcript and evidence. The progress validator is `powershell -NoProfile -File scripts\progress.ps1 -Sync` followed by `powershell -NoProfile -File scripts\progress.ps1` (use `pwsh` on CI, Linux, or macOS).
 
 ## Contributing
 
