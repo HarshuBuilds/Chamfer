@@ -5,32 +5,31 @@
 
 - **Last updated:** 2026-12-19
 - **Current milestone:** M0
-- **Active task:** M0-10
+- **Active task:** M0-11
 - **Overall progress:** 1/78 (1%)
 
 ## Now
 
 ### Current focus
-M0-10: add OTIO export fixture round-trip test.
+M0-11: add end-to-end CLI scenario test (3 clips, split/trim, undo/redo, kill/reopen, OTIO).
 
 ### In progress
-M0-10 — generating `tests/fixtures/otio/three_clips.otio` and testing export/parse equality for clips, tracks, gaps, and ranges.
+M0-11 — writing `apps/chamfer/tests/m0_e2e.rs` against the built CLI binary including forced-kill reopen and OTIO export validation.
 
 ### Blocked
 _none_
 
 ### Next up
-1. M0-11 — Add end-to-end CLI scenario test (3 clips, split/trim, undo/redo, kill/reopen, OTIO)
-2. M0-12 — Record the M0 gate demo (30 s terminal clip) and gate evidence
+1. M0-12 — Record the M0 gate demo (30 s terminal clip) and gate evidence
 
 ### Handoff
 - Branch `deepai-code/complete-m0-milestone` completes M0 from M0-02 onward on top of merged M0-01 (`1e605d9`).
-- Completed M0-02..M0-08: CI+deny, time (13 tests), model (8), ops+overlap (16), property tests (2), store crash recovery (8 unit + 3 kill tests).
-- M0-09: `chamfer-cli` implements all commands (`init`, `import`, `probe`, `add-clip`, `split`, `trim`, `inspect`, `undo`, `redo`, `export-otio`) with clap, human output, `--json`, time parsing (`2s`, `1500ms`, ticks, `HH:MM:SS:FF`), overlap flags. Apps `chamfer` binary delegates to `chamfer_cli::run_cli()`. 2 unit + 5 integration tests pass.
-- Verification: `cargo test -p chamfer-cli` — 2 unit + 5 integration passed; `cargo clippy --workspace --all-targets -- -D warnings` PASS; `cargo fmt --all -- --check` PASS.
+- Completed M0-02..M0-09: CI+deny, time (13 tests), model (8), ops+overlap (16), property tests (2), store (8 unit + 3 kill), CLI (2 unit + 5 integration).
+- M0-10: `chamfer-cli::otio` exports `Timeline.1`/`Stack.1`/`Track.1`/`Clip.2`/`Gap.1`/`ExternalReference.1` with `TimeRange.1`/`RationalTime.1`, plus `parse_otio` validator; fixture `tests/fixtures/otio/three_clips.otio` (30fps, 2 V1 clips + 1 A1 clip, 2s gap) matches exporter exactly; 4 OTIO tests pass (fixture equality, parsed tracks/clips/ranges, 29.97 metadata, malformed rejection).
+- Verification: `cargo test -p chamfer-cli` — 2 unit + 5 CLI integration + 4 OTIO integration passed; clippy/fmt PASS.
 - Environment: `pwsh` is not installed; use `powershell -NoProfile -File scripts\progress.ps1` (Windows PowerShell 5.1). `cargo-deny 0.22.3` is installed.
 - `plan.md` is absent from this worktree; follow `PROGRESS.md`, `ROADMAP.md`, `DECISIONS.md`.
-- Next action: M0-10 OTIO fixture round-trip test, then M0-11 e2e CLI scenario, M0-12 demo doc.
+- Next action: M0-11 end-to-end CLI scenario test, then M0-12 demo/gate evidence.
 
 ## Milestones
 
@@ -66,8 +65,8 @@ Tasks are worked in order unless a task is blocked. At most one task may be `In 
 | M0-07 | Add property tests for random op sequences and undo/redo | 1,000 generated sequences preserve invariants and undo restores state | Done | 2026-12-19 | `cargo test -p chamfer-ops` — 2 integration property tests passed (proptest `cases: 1000` + deterministic 1,000-sequence LCG sweep; invariants + undo/redo restore) |
 | M0-08 | Implement `chamfer-store` bundle (`.chamfer`), atomic save, autosave, crash journal, schema version, migrations | Forced-kill test reopens with zero lost committed batches | Done | 2026-12-19 | `cargo test -p chamfer-store` — 8 unit + 3 forced-kill integration tests passed (kill at 4 save points, zero lost batches, journal replay, autosave fallback, v0→v1 migration) |
 | M0-09 | Implement `chamfer-cli` commands: `init`, `import`, `probe`, `add-clip`, `split`, `trim`, `inspect`, `undo`, `redo`, with `--json` | Every command has integration tests plus human and JSON output | Done | 2026-12-19 | `cargo test -p chamfer-cli` — 2 unit + 5 integration tests passed covering every command in human and JSON modes, CLI errors, overlap flag |
-| M0-10 | Implement OTIO export with a fixture round-trip test | Exported `.otio` parses and matches clips, tracks, and ranges | In Progress | - | - |
-| M0-11 | Add end-to-end CLI scenario test (3 clips, split/trim, undo/redo, kill/reopen, OTIO) | Test runs in CI and passes consistently | Todo | - | - |
+| M0-10 | Implement OTIO export with a fixture round-trip test | Exported `.otio` parses and matches clips, tracks, and ranges | Done | 2026-12-19 | `tests/fixtures/otio/three_clips.otio`; `cargo test -p chamfer-cli` — 4 OTIO tests passed (fixture equality, parsed tracks/clips/gaps/ranges, 29.97 metadata, malformed rejection) |
+| M0-11 | Add end-to-end CLI scenario test (3 clips, split/trim, undo/redo, kill/reopen, OTIO) | Test runs in CI and passes consistently | In Progress | - | - |
 | M0-12 | Record the M0 gate demo (30 s terminal clip) and gate evidence | Demo shows scripted 3-clip cut, undo/redo, crash replay, and OTIO export | Todo | - | - |
 
 ### M1 — Render core (Weeks 4–9)
@@ -200,4 +199,5 @@ Append one row per work session. Do not edit or delete older rows.
 | 2026-12-19 | Lead agent | M0-05+M0-06: implemented typed ops, atomic batches, receipt, invert/undo/redo, and all five overlap policies; 16 ops tests pass | 457afa4 | M0-07 |
 | 2026-12-19 | Lead agent | M0-07: added proptest + deterministic 1,000-sequence invariant and undo/redo property tests | 36f2d9d | M0-08 |
 | 2026-12-19 | Lead agent | M0-08: implemented crash-safe `.chamfer` bundle store with journal replay, autosave, migrations, and forced-kill tests | 03e6dd1 | M0-09 |
-| 2026-12-19 | Lead agent | M0-09: implemented complete CLI (`init/import/probe/add-clip/split/trim/inspect/undo/redo/export-otio`) with human + JSON output and integration tests | pending | M0-10 |
+| 2026-12-19 | Lead agent | M0-09: implemented complete CLI (`init/import/probe/add-clip/split/trim/inspect/undo/redo/export-otio`) with human + JSON output and integration tests | 9e802d1 | M0-10 |
+| 2026-12-19 | Lead agent | M0-10: added OTIO exporter, validator/parser, and committed fixture round-trip test | pending | M0-11 |
