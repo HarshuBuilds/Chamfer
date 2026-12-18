@@ -33,6 +33,13 @@ version = "0.1.0"
 [[package]]
 name = "chamfer-model"
 version = "0.1.0"
+dependencies = [
+ "chamfer-time",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "chamfer-ops"
