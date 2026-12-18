@@ -1,50 +1,59 @@
-# Binary and cache files
+# Build output
+target/
+**/target/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Local project bundles and generated caches
+*.chamfer/
+.cache/
+chamfer-cache/
+
+# Media files (source footage, exports, generated images)
 *.mp4
 *.mov
 *.avi
+*.mkv
+*.webm
 *.wav
 *.mp3
-*.wav
+*.ogg
+*.flac
 *.jpg
 *.jpeg
 *.png
-*.ogg
-*.webm
+*.webp
+*.gif
 
-# FFmpeg sidecar artifacts
-ffmpeg-stderr.log
+# Keep documentation and marketing assets trackable
+!docs/**/*.png
+!docs/**/*.jpg
+!docs/**/*.jpeg
+!docs/**/*.webp
+!docs/**/*.gif
+!assets/**/*.png
+!assets/**/*.jpg
+!assets/**/*.jpeg
+!assets/**/*.webp
+!assets/**/*.gif
+
+# Logs and temporary files
+*.log
 *.tmp
-
-# Project bundle
-*.chamfer/
-project.json
-history/
-index.sqlite
-cache/
-proxies/
-thumbnails/
-waveforms/
-
-# Editor temp files
+*.bak
 *.swp
 *.swo
 *~
 
-# IDE files
+# IDE and OS files
 .vscode/
 .idea/
 *.code-workspace
-
-# OS files
 .DS_Store
 Thumbs.db
 
-# Rust
-target/
-Cargo.lock
-
-# Env
-.env
-
-# Plan file - not tracked in repo
+# Local planning notes (not part of the public repository)
 plan.md

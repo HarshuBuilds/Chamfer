@@ -1,119 +1,170 @@
 # Chamfer
 
-**A local-first, multiplayer editing engine where humans and agents share the same timeline, the same typed operations, and the same undo history.**
+**A local-first, multiplayer video editing engine where humans and AI agents share one timeline, one set of typed operations, and one undo history.**
 
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache-2.0-blue.svg)](LICENSE)
-[![Windows](https://img.shields.io/badge/Windows-Ready-blue)](https://www.microsoft.com/en-us/windows)
-[![Rust](https://img.shields.io/badge/Rust-1.75+-orange.svg)](https://www.rust-lang.org/)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![Rust](https://img.shields.io/badge/Rust-stable-orange.svg)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/platform-Windows--first-lightgrey.svg)](#status)
 
 ---
 
 ## One-liner
 
-A video editor built around the idea: **an agent should be able to work like an editor, not like a chatbot that produces a finished file.**
+A video editor built around one idea: **an agent should be able to work like an editor, not like a chatbot that produces a finished file.**
 
 ## Status
 
-**Planning → Foundation** - Solo project, actively planning the engine architecture and v1 scope.
+**Foundation — pre-implementation.** The architecture plan, roadmap, and agent workflow are in place. The next milestone is **M0 — Foundation**: Cargo workspace, exact integer time, typed model and ops, project store, CLI, and OTIO export.
 
-## Vision
+- **Live status and next task:** [PROGRESS.md](PROGRESS.md)
+- **Milestones and exit gates:** [ROADMAP.md](ROADMAP.md)
+- **Locked architecture decisions:** [DECISIONS.md](DECISIONS.md)
 
-Today, an agent that wants to edit video has three bad options:
+## Why Chamfer
 
-1. **Drive a closed NLE through a scripting bridge** - Powerful, but proprietary, brittle, and not designed for agents.
-2. **Generate a video from a prompt or JSON spec** - Fast, but not editing. No timeline, no review, no human collaboration.
-3. **Use a thin web editor with MCP tools** - Great demo, but shallow editing depth, single-writer assumptions.
+Today an agent that wants to edit video has three bad options:
 
-**The bet:** The winning tool is an editing environment designed for multiple editors — human and machine — from the protocol up. The moat is a stable, typed editing protocol, verified edits, live multi-editor collaboration, a deterministic render pipeline, and short-form workflow depth.
+1. **Drive a closed NLE through a scripting bridge.** Powerful, but proprietary, brittle, and not designed for agents.
+2. **Generate a video from a prompt or JSON spec.** Fast, but not editing: no timeline, no review, no human collaboration, no fine control.
+3. **Use a thin web editor with MCP tools.** A great demo, but shallow editing depth and single-writer assumptions.
 
-## Quick Stats
+Chamfer is built from the protocol up for **multiple editors — human and machine**:
+
+- A real, non-destructive, multi-track timeline.
+- Every edit is a typed, atomic, reversible operation.
+- Humans and agents use the same operations and the same undo history.
+- Agents can inspect the timeline compactly, dry-run a change, apply it, verify it, and render a frame to see the result.
+- A human can watch an agent edit live, take over, undo the agent's batch, or approve a proposed plan.
+
+## Quick stats (v1 targets)
 
 | Metric | Target |
 |---|---|
 | Time to first exported cut (new user) | < 20 min |
 | Agent north-star task success | > 80% without human repair |
-| 1080p30 playback, 2 video tracks | Smooth on mid-range GPU |
-| Export speed | ≥ 1× realtime with hardware encoder |
+| 1080p30 playback, 2 video tracks | Smooth on a mid-range GPU |
+| Export speed | ≥ 1× realtime with a hardware encoder |
 | Project open, 100 clips | < 2 s |
-| Crash recovery data loss | 0 committed edits |
+| Crash-recovery data loss | 0 committed edits |
 
-## Core Features (v1 Scope)
+## v1 scope
 
 ### Editing
+
 - 2 video tracks, 2 audio tracks, 1 caption/text track
 - Insert, overwrite, split, trim, ripple delete, move, slip, speed (0.25–4×), freeze frame
-- Transitions: crossfade, dip to black/white, wipe, slide, zoom
-- Transform: position, scale, rotation, anchor, crop, opacity
+- Linked A/V, overlap policies, keyframes with linear, ease, bezier, and hold interpolation
 
-### Text & Captions
+### Video
+
+- Transform: position, scale, rotation, anchor, crop, opacity
+- Brightness, contrast, saturation, blur, sharpen, vignette, grain, 3D LUT, fades
+- Transitions: crossfade, dip to black/white, wipe, slide, zoom
+
+### Text and captions
+
 - Titles, lower thirds, caption presets
-- Word-level highlight, SRT/VTT import/export
+- Word-level highlight, SRT/VTT import and export
 - Styled presets: clean, bold, outline, shadow, karaoke
 
 ### Audio
-- Per-clip gain, pan, fades, ducking
-- Track mixer, EBU R128 loudness, true peak
-- Waveforms and min/max peaks per ~10ms bucket
 
-### Analysis (via built-in skills)
+- Per-clip gain, pan, fades, speed; track mixer
+- Music ducking, EBU R128 loudness normalization, true peak
+- Waveforms and min/max peaks per ~10 ms bucket
+
+### Analysis
+
 - Whisper transcription with word timestamps
 - Scene cut detection
 - Beat detection (BPM, beat times)
-- Silence/VAD ranges
+- Silence / VAD ranges
 
-### Agent Surface
-- MCP + HTTP + CLI transports
-- `op_preview` (dry-run with projected diff)
-- `op_apply` (atomic batch, returns receipt)
-- `op_preview` + `op_apply` for verified edits
-- Skills/recipes: rough-cut, silence-cut, caption, vertical-reframe, beat-sync, music-duck, qc-deliver
+### Agent surface
+
+- MCP, HTTP, WebSocket, and CLI on the same command bus
+- `op_preview` (dry-run with projected diff) and `op_apply` (atomic batch, returns a receipt)
+- Read-back verification, permissions, scopes, audit log, per-agent undo
+- Built-in skill recipes: rough-cut, silence-cut, caption, vertical-reframe, beat-sync, music-duck, qc-deliver
 
 ### Export
+
 - MP4 (H.264/AAC) output
 - 1080p landscape and 1080×1920 vertical
 - 720p proxy for fast scrubbing
-- Deterministic render: same plan → same output
-- Chunked/resumable export
+- Deterministic rendering: same document + same time = same frame
+- Chunked, resumable export with progress and cancel
 
-### Project Bundle
-- Local bundle, autosave, crash recovery
+### Project bundle
+
+- Local `.chamfer` bundle with autosave and crash recovery
 - OTIO export for interchange
 - SQLite index for transcripts, scenes, beats, FTS, embeddings
-- Proxies, thumbnails, waveforms keyed by content hash
+- Proxies, thumbnails, and waveforms keyed by content hash
 
-## Architecture Principles
+**Deferred beyond v1:** 4K, HDR, 10-bit, ProRes, RAW, built-in codecs, multicam, compound clips, a full color grading suite, plugins/marketplace, cloud sync, teams, render farm, mobile/web UI, and branches/multi-agent locks (v2).
 
-1. **Engine-first** — Every feature works without a window
-2. **One document, one command bus** — UI, CLI, HTTP, MCP all submit the same typed ops
-3. **One evaluator** — Preview, thumbnails, QC, and export call the same frame function
-4. **Exact time** — Integer ticks, rational frame rates, no `f64` seconds in the model
-5. **Deterministic by default** — No wall-clock in rendering; fixed frame stepping
-6. **Local-first** — No account required; media stays on disk
-7. **Agent-native** — Compact reads, dry-run, receipts, permissions, attribution
-8. **UI is a client** — egui now; another frontend can replace it
+## Architecture principles
+
+1. **Engine-first** — every feature works without a window
+2. **One document, one command bus** — UI, CLI, HTTP, and MCP submit the same typed ops
+3. **One evaluator** — preview, thumbnails, QC, and export call the same frame function
+4. **Exact time** — integer ticks, rational frame rates, no `f64` seconds in the model
+5. **Deterministic by default** — no wall-clock in rendering; fixed frame stepping
+6. **Local-first** — no account required; media stays on disk
+7. **Agent-native** — compact reads, dry-run, receipts, permissions, attribution
+8. **UI is a client** — egui now; another frontend can replace it later
+
+## Repository layout (target)
+
+Created during M0:
+
+```
+chamfer/
+  crates/
+    chamfer-time/          # ticks, rational fps, timecode, ranges
+    chamfer-model/         # project, sequence, track, clip, effect, keyframe, caption
+    chamfer-ops/           # typed ops, validation, apply, invert, diff
+    chamfer-store/         # project bundle, autosave, crash journal, migrations
+    chamfer-media/         # FFmpeg sidecar, probe, decode, encode, proxies, thumbnails
+    chamfer-compositor/    # wgpu render graph, effects, text, transitions
+    chamfer-audio/         # decode/resample/mix, loudness, cpal output
+    chamfer-index/         # transcripts, scenes, beats, search, embeddings
+    chamfer-render/        # frame cache, preview, export jobs, QC
+    chamfer-agent/         # MCP tools, permissions, receipts, skills
+    chamfer-server/        # axum HTTP/WS, sessions, auth, presence
+    chamfer-ui/            # egui panels, timeline widget, preview
+    chamfer-cli/           # CLI client + headless commands
+  apps/
+    chamfer/               # desktop binary (engine + server + UI)
+    chamferd/              # headless daemon
+  docs/                    # ADRs, guides, skills, demos
+  scripts/                 # repo automation
+  skills/                 # built-in recipes
+  tests/                   # integration tests, golden frames, fixtures
+```
+
+## Building
+
+There is no runnable build yet. M0 creates the Cargo workspace. Planned requirements:
+
+- Rust stable (edition 2024)
+- FFmpeg and ffprobe on `PATH` (from M1 onward)
+- Windows 10/11 first; macOS and Linux after the alpha
+
+Build and test commands will be added here once the workspace lands.
+
+## Contributing
+
+Read [AGENTS.md](AGENTS.md) before opening an issue or pull request — it is the operating contract for both AI agents and humans. Development setup, commit style, and license terms are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
+Licensed under either of:
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the project by you shall be dual licensed as MIT OR Apache-2.0, without any additional terms or conditions.
-
-See [LICENSE](LICENSE) for details.
-
-## Get Started
-
-```bash
-# Clone the repo
-git clone https://github.com/HarshuBuilds/Chamfer.git
-cd Chamfer
-
-# Explore the plan
-cat plan.md
-
-# The project structure
-# - crates/: chamfer-time, chamfer-model, chamfer-ops, etc.
-# - apps/: chamfer (desktop), chamferd (headless)
-# - docs/: ADRs, provenance, skills
-```
-
----
-
-*This is an early-stage solo project. The roadmap runs from M0 Foundation (weeks 1-3) through M6 Depth (ongoing). Public alpha targeted at ~6 months for a focused full-time developer.*

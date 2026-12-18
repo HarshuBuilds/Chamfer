@@ -1,0 +1,191 @@
+# Progress
+
+> Live state of Chamfer. `AGENTS.md` is the operating contract; this file is the single source of truth for what is done, what is active, and what comes next.
+> Agents: update this file at the start and end of every session, then run `powershell -NoProfile -File scripts/progress.ps1 -Sync` followed by `powershell -NoProfile -File scripts/progress.ps1`. On CI or with PowerShell 7, use `pwsh` instead of `powershell`.
+
+- **Last updated:** 2026-12-19
+- **Current milestone:** M0
+- **Active task:** none
+- **Overall progress:** 0/78 (0%)
+
+## Now
+
+### Current focus
+Repository and agent workflow are set up. No implementation tasks have started. The next session starts M0-01.
+
+### In progress
+_none_
+
+### Blocked
+_none_
+
+### Next up
+1. M0-01 — Create the Cargo workspace, crate skeletons, and app binaries
+2. M0-02 — Add CI quality gates and `deny.toml`
+3. M0-03 — Implement `chamfer-time` with exact integer time math
+
+### Handoff
+- Repo initialized with workflow docs, licenses, progress validator, and CI. No code yet.
+- `plan.md` is present locally but git-ignored; read it for full architecture detail. Never commit it.
+- Local toolchain: git 2.54, rustc/cargo 1.99.1, Windows PowerShell 5.1 (use `pwsh` for scripts authored for PowerShell 7, or `powershell -NoProfile -File` for this repo's script).
+- Next action: claim M0-01 in this file, then scaffold the workspace exactly as listed in the plan's §5.3.
+
+## Milestones
+
+<!-- progress:summary:start -->
+| Milestone | Name | Done/Total | Status | Target |
+|---|---|---|---|---|
+| M0 | Foundation | 0/12 | Not started | Weeks 1-3 |
+| M1 | Render core | 0/13 | Not started | Weeks 4-9 |
+| M2 | Agent MVP | 0/11 | Not started | Weeks 10-13 |
+| M3 | Desktop MVP | 0/11 | Not started | Weeks 14-21 |
+| M4 | Short-form workflows | 0/11 | Not started | Weeks 22-27 |
+| M5 | Alpha hardening | 0/10 | Not started | Weeks 28-33 |
+| M6 | Depth | 0/10 | Not started | Ongoing |
+| **Total** | | 0/78 (0%) | | |
+<!-- progress:summary:end -->
+
+## Task board
+
+Tasks are worked in order unless a task is blocked. At most one task may be `In Progress` at a time.
+
+### M0 — Foundation (Weeks 1–3)
+
+**Gate:** A 3-clip timeline is scripted from the CLI, undone and redone, survives a kill during save, reopens cleanly, and exports valid OTIO.
+
+| ID | Task | Done when | Status | Completed | Evidence |
+|---|---|---|---|---|---|
+| M0-01 | Create Cargo workspace, crate skeletons, and app binaries `chamfer` + `chamferd` | `cargo check --workspace` passes with the crate layout in plan §5.3 | Todo | - | - |
+| M0-02 | Add CI quality gates (`fmt`, `clippy`, `test`, `cargo-deny`) and `deny.toml` | CI workflow is green on `master` and `cargo deny check` passes | Todo | - | - |
+| M0-03 | Implement `chamfer-time` (`Tick`, `FrameRate`, `TimeRange`, timecode) | Unit tests cover 23.976, 29.97, 59.94, and 48 kHz; no `f64` seconds in the model | Todo | - | - |
+| M0-04 | Implement `chamfer-model` entities with serde, JSON Schema, and invariants | Round-trip tests pass for project, sequence, track, clip, effect, keyframe, and caption | Todo | - | - |
+| M0-05 | Implement `chamfer-ops` core (`Op`, `OpBatch`, `Receipt`, validate, apply, rollback, invert) | Invalid batch rolls back atomically; inverse restores the prior state | Todo | - | - |
+| M0-06 | Implement overlap policies: `reject`, `override`, `push`, `split_and_insert`, `fit` | Each policy has unit tests and preserves track invariants | Todo | - | - |
+| M0-07 | Add property tests for random op sequences and undo/redo | 1,000 generated sequences preserve invariants and undo restores state | Todo | - | - |
+| M0-08 | Implement `chamfer-store` bundle (`.chamfer`), atomic save, autosave, crash journal, schema version, migrations | Forced-kill test reopens with zero lost committed batches | Todo | - | - |
+| M0-09 | Implement `chamfer-cli` commands: `init`, `import`, `probe`, `add-clip`, `split`, `trim`, `inspect`, `undo`, `redo`, with `--json` | Every command has integration tests plus human and JSON output | Todo | - | - |
+| M0-10 | Implement OTIO export with a fixture round-trip test | Exported `.otio` parses and matches clips, tracks, and ranges | Todo | - | - |
+| M0-11 | Add end-to-end CLI scenario test (3 clips, split/trim, undo/redo, kill/reopen, OTIO) | Test runs in CI and passes consistently | Todo | - | - |
+| M0-12 | Record the M0 gate demo (30 s terminal clip) and gate evidence | Demo shows scripted 3-clip cut, undo/redo, crash replay, and OTIO export | Todo | - | - |
+
+### M1 — Render core (Weeks 4–9)
+
+**Gate:** The CLI cuts a 60-second 1080p video with effects, a transition, text, and audio, and exports MP4; a preview frame equals the export frame.
+
+| ID | Task | Done when | Status | Completed | Evidence |
+|---|---|---|---|---|---|
+| M1-01 | Implement `MediaBackend` trait and FFmpeg/ffprobe sidecar discovery + probe parsing | Probes MP4/MOV H.264/AAC correctly and reports clear errors for unsupported files | Todo | - | - |
+| M1-02 | Implement frame decode to RGBA and audio decode to float PCM with rotation/VFR normalization | Tests cover rotated, VFR, and 48 kHz sources | Todo | - | - |
+| M1-03 | Implement proxy (540p all-intra), thumbnail, and waveform generation on import | Artifacts are content-hash keyed and generated in the background | Todo | - | - |
+| M1-04 | Implement decode service (thread pool, read-ahead, cancel/restart, LRU frame cache) | Seeking during playback cancels stale decodes; cache hits are tested | Todo | - | - |
+| M1-05 | Implement wgpu compositor core (RGBA16F targets, linear compositing, sRGB output, transform/crop/opacity) | Golden tests cover transform, crop, and alpha compositing | Todo | - | - |
+| M1-06 | Implement v1 video effects (brightness/contrast/saturation, blur, sharpen, vignette, grain, 3D LUT) | Each effect has a golden-frame test and a param schema | Todo | - | - |
+| M1-07 | Implement text and caption rendering (cosmic-text shaping, cached textures, presets, word highlight) | Titles, outline/shadow presets, and word-level highlight match golden frames | Todo | - | - |
+| M1-08 | Implement transitions (crossfade, dip to black/white, wipe, slide, zoom) with clip handles | Each transition renders correctly at start, midpoint, and end | Todo | - | - |
+| M1-09 | Implement `chamfer-audio` offline mix (48 kHz, gain, pan, fades, track mix, limiter, ducking-ready buses) | Mixdown WAV matches reference levels and has tests | Todo | - | - |
+| M1-10 | Implement the single evaluator (`eval` → `RenderPlan`) shared by preview, thumbnails, contact sheets, QC, and export | Only one frame-evaluation code path exists and every caller uses it | Todo | - | - |
+| M1-11 | Implement MP4 export (frame loop, raw frames + WAV to FFmpeg H.264/AAC, progress, cancel, chunking) | A 60 s 1080p project exports to a valid MP4 with progress events | Todo | - | - |
+| M1-12 | Add golden-frame, audio-oracle, and preview-equals-export tests | The suite runs in CI or a local GPU runner and matches within tolerance | Todo | - | - |
+| M1-13 | Record the M1 gate demo (CLI cuts and exports a 60 s video) | Demo shows effects, transition, caption, audio mix, and verified output | Todo | - | - |
+
+### M2 — Agent MVP (Weeks 10–13)
+
+**Gate:** An external agent connects over MCP, imports media, builds a captioned 60-second vertical video headless, and returns verified receipts.
+
+| ID | Task | Done when | Status | Completed | Evidence |
+|---|---|---|---|---|---|
+| M2-01 | Implement `chamfer-server` axum HTTP + WebSocket skeleton with actor tokens and project sessions | Authenticated requests open a project and unauthorized requests are rejected | Todo | - | - |
+| M2-02 | Implement read tools: `capabilities`, `project_summary`, `timeline_get`, `clip_get`, `media_list`, `media_probe`, `history_list`, `presence_get` | Each returns compact JSON by default with the revision included | Todo | - | - |
+| M2-03 | Implement analysis read tools: `transcript_get`, `scenes_get`, `beats_get` | Schemas are stable and tested with fixtures | Todo | - | - |
+| M2-04 | Implement write tools: `op_preview`, `op_apply`, `undo`, `media_import`, `analysis_start`, `render_start`, `job_status`, `job_cancel`, `recipe_run` | Every write goes through the op bus and returns a receipt | Todo | - | - |
+| M2-05 | Implement dry-run diff preview, read-back verification (`verified`), and structured errors | Stale `base_revision` returns conflict details; `verified` reflects real read-back | Todo | - | - |
+| M2-06 | Implement permission modes (`read_only`, `suggest`, `edit`, `autopilot`), scopes, folder allowlist, audit log, kill switch | Tests prove each mode enforces its limits | Todo | - | - |
+| M2-07 | Implement MCP server (stdio + streamable HTTP) exposing the v1 tool set with compact schemas | An MCP client lists tools and completes a scripted edit session | Todo | - | - |
+| M2-08 | Implement frame inspection tools `render_frame` and `render_contact_sheet`, bounded and cached | Tools return PNG artifacts and reject out-of-range or oversized requests | Todo | - | - |
+| M2-09 | Wire `chamferd` headless daemon (engine + server + durable render jobs in SQLite) | Daemon starts, serves MCP, and survives restart with job state intact | Todo | - | - |
+| M2-10 | Implement built-in skill recipes: rough-cut, silence-cut, caption, vertical-reframe, beat-sync, music-duck, qc-deliver | Each recipe runs through tools and has a smoke test | Todo | - | - |
+| M2-11 | Run the external-agent end-to-end test and record the M2 gate demo | Agent produces a captioned 60 s vertical video headless with verified receipts | Todo | - | - |
+
+### M3 — Desktop MVP (Weeks 14–21)
+
+**Gate:** A human and an agent edit the same timeline live in the desktop app; the human sees agent changes, undoes an agent batch, and exports the result.
+
+| ID | Task | Done when | Status | Completed | Evidence |
+|---|---|---|---|---|---|
+| M3-01 | Build `chamfer-ui` shell with egui + egui-wgpu, embedding engine and server in one process | App launches, opens a project, and shows the 4-panel layout | Todo | - | - |
+| M3-02 | Add custom theme, bundled fonts and icons, spacing, and top bar | UI no longer uses default egui styling and renders correctly at 100% and 150% DPI | Todo | - | - |
+| M3-03 | Implement preview panel (wgpu texture, audio-clock playback, transport, J/K/L, safe areas, compare) | 1080p30 proxy playback is smooth and scrub latency is under 100 ms | Todo | - | - |
+| M3-04 | Implement timeline widget (ruler, tracks, clips, waveforms, thumbnails, zoom/pan/fit) | A 100-clip project opens and navigates in under 2 s | Todo | - | - |
+| M3-05 | Implement timeline editing interactions (select, move, trim, split, ripple delete, snap, linked A/V, shortcuts) | Every interaction emits ops and is undoable | Todo | - | - |
+| M3-06 | Implement inspector (effects, params, keyframes, audio) and caption editor | Edits round-trip through ops and display live | Todo | - | - |
+| M3-07 | Implement live collaboration UI (WebSocket events, agent pulses, activity feed, follow mode, approvals, per-agent undo) | A second client's edits appear live with activity entries and undo controls | Todo | - | - |
+| M3-08 | Implement media bin, import dialog, missing-media relink, and render queue UI | Import → edit → export works without the CLI | Todo | - | - |
+| M3-09 | Implement project lifecycle UI (new/open/save/autosave/recovery, recent projects) | Force-kill reopens with zero lost edits through the UI | Todo | - | - |
+| M3-10 | Add UI/engine state isolation tests and conflict handling | The UI holds no authoritative document state; stale ops surface a visible conflict | Todo | - | - |
+| M3-11 | Record the M3 gate demo (human + agent live co-editing session) | Demo shows live edits, activity feed, agent-batch undo, and export | Todo | - | - |
+
+### M4 — Short-form workflows (Weeks 22–27)
+
+**Gate:** From a folder of rushes, a brief, and a music track, a user gets a captioned 60-second vertical cut plus three variants in one session.
+
+| ID | Task | Done when | Status | Completed | Evidence |
+|---|---|---|---|---|---|
+| M4-01 | Implement `chamfer-index` (SQLite schema, FTS5, analysis queue, content-hash keyed jobs) | Index survives reopen; jobs are resumable and cancellable | Todo | - | - |
+| M4-02 | Integrate whisper-rs transcription with word timestamps and transcript storage | A 10-minute clip transcribes with word-level timings and results persist | Todo | - | - |
+| M4-03 | Implement silence/VAD detection and silence/filler removal recipes | Silence-cut produces an undoable batch and handles edge gaps | Todo | - | - |
+| M4-04 | Implement scene cut detection with thumbnail capture | Scene boundaries are stored and visible in the timeline and API | Todo | - | - |
+| M4-05 | Implement beat/downbeat detection and beat-synced cutting | BPM and beat grid are returned and used by the beat-sync recipe | Todo | - | - |
+| M4-06 | Build the captions workflow (presets, word highlight styling, SRT/VTT import/export, reading-speed warnings) | Captions render identically in preview and export and round-trip SRT/VTT | Todo | - | - |
+| M4-07 | Implement music ducking and EBU R128 loudness normalization workflow | Dialogue stays intelligible over music and output passes loudness QC | Todo | - | - |
+| M4-08 | Implement vertical reframe workflow (guided 9:16 crop + manual keyframes; subject hint if available) | Safe areas are respected and crop keyframes export correctly | Todo | - | - |
+| M4-09 | Implement variants/templates (one timeline → 16:9, 9:16, 1:1, 4:5 exports with platform presets) | One action queues four outputs with the correct settings | Todo | - | - |
+| M4-10 | Harden built-in skills and docs; add the north-star end-to-end test | Automated test covers rushes + brief + music → vertical cut + 3 variants | Todo | - | - |
+| M4-11 | Record the M4 gate demo and publish short-form workflow docs | Demo completes end-to-end in one session and is reproducible | Todo | - | - |
+
+### M5 — Alpha hardening (Weeks 28–33)
+
+**Gate:** Ten external testers complete real videos with Chamfer; no open blocker or data-loss bug remains.
+
+| ID | Task | Done when | Status | Completed | Evidence |
+|---|---|---|---|---|---|
+| M5-01 | Implement the QC engine and `qc_report.json` (black/frozen frames, silence, clipping, LUFS, true peak, caption CPS/line length/safe area, missing media, stream/duration, A/V drift) | QC runs on export and findings match golden fixtures | Todo | - | - |
+| M5-02 | Harden crash recovery and autosave under forced kills during save and export | Stress test shows zero lost committed edits and clean reopen | Todo | - | - |
+| M5-03 | Performance pass: scrub < 100 ms, smooth 1080p30 two-track playback, export ≥ 1× realtime with hardware encoder, open 100 clips < 2 s, memory < 2 GB | Benchmarks are recorded and green | Todo | - | - |
+| M5-04 | Harden missing/offline media handling and relink UX | Moving files offline and back relinks without project corruption | Todo | - | - |
+| M5-05 | Build Windows packaging: portable ZIP + MSI, FFmpeg setup check/downloader, version info | A clean Windows machine installs and exports | Todo | - | - |
+| M5-06 | Run Windows QA matrix (GPU drivers, CPU fallback, VFR, rotation, portrait, odd frame rates) and fix critical bugs | Matrix results are recorded with no open critical issues | Todo | - | - |
+| M5-07 | Write onboarding docs (install, first project, MCP setup for agents, CLI reference, skills, troubleshooting) | A new user follows the docs to a first export without help | Todo | - | - |
+| M5-08 | Cut the alpha release: tag, release notes, known limitations, feedback channel | Release artifacts and notes are published on GitHub | Todo | - | - |
+| M5-09 | Run the external tester program (10 testers) and triage all reports | 10 testers finish real videos and blockers are fixed | Todo | - | - |
+| M5-10 | Complete the alpha gate review and update the roadmap for M6 | Gate checklist is signed off in a session log entry | Todo | - | - |
+
+### M6 — Depth (Ongoing)
+
+**Gate:** Each shipped depth item is complete with tests and docs; prioritize from user feedback after alpha.
+
+| ID | Task | Done when | Status | Completed | Evidence |
+|---|---|---|---|---|---|
+| M6-01 | Branches/versions: fork history, diff, merge or cherry-pick batches | An agent can branch and render while a human merges or discards | Todo | - | - |
+| M6-02 | Multi-agent locks/leases and per-agent/session undo refinements | Concurrent agents cannot silently overwrite each other; locks release on disconnect | Todo | - | - |
+| M6-03 | Keyframe curve editor (bezier handles, curves) and additional effects/transitions | Curves edit in UI and API and evaluate identically in export | Todo | - | - |
+| M6-04 | Color grading depth (scopes, wheels, curves, LUT management) | Grading tools work in preview and export with tests | Todo | - | - |
+| M6-05 | Audio DSP depth (EQ, compressor, noise reduction, richer ducking) | New processors are in the offline mix and covered by tests | Todo | - | - |
+| M6-06 | macOS and Linux builds with platform parity | CI builds all three platforms and a core edit/export smoke test passes on each | Todo | - | - |
+| M6-07 | Interchange depth: FCPXML, EDL, XML beyond OTIO | Exports import into external tools and round-trip within tolerance | Todo | - | - |
+| M6-08 | Plugin/effect SDK and template/skill sharing groundwork | An external sample plugin loads and registers an effect | Todo | - | - |
+| M6-09 | Embeddings/visual search and subject tracking for reframe | Search returns relevant shots and tracking improves auto-reframe | Todo | - | - |
+| M6-10 | Evaluate an alternate frontend (Tauri/React or web) without switching the engine | Decision is recorded as an ADR with prototype notes | Todo | - | - |
+
+## Parking lot
+
+Ideas that are not yet committed to a milestone. Nothing here is scheduled; do not build from this list without promoting the item to the task board and getting user approval.
+
+- Formal trademark search for the Chamfer name before public launch (see `DECISIONS.md` ADR-009).
+
+## Session log
+
+Append one row per work session. Do not edit or delete older rows.
+
+| Date | Actor | Summary | Commits | Next |
+|---|---|---|---|---|
+| 2026-12-19 | Setup agent | Initialized repo workflow: AGENTS.md, PROGRESS.md, ROADMAP.md, DECISIONS.md, licenses, progress validator, CI | - | M0-01 |
