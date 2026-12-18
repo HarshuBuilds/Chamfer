@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/chamfer-time",
+  "crates/chamfer-model",
+  "crates/chamfer-ops",
+  "crates/chamfer-store",
+  "crates/chamfer-media",
+  "crates/chamfer-compositor",
+  "crates/chamfer-audio",
+  "crates/chamfer-index",
+  "crates/chamfer-render",
+  "crates/chamfer-agent",
+  "crates/chamfer-server",
+  "crates/chamfer-ui",
+  "crates/chamfer-cli",
+  "apps/chamfer",
+  "apps/chamferd",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/HarshuBuilds/Chamfer"
+
+[workspace.dependencies]
+chamfer-time = { path = "crates/chamfer-time" }
+chamfer-model = { path = "crates/chamfer-model" }
+chamfer-ops = { path = "crates/chamfer-ops" }
+chamfer-store = { path = "crates/chamfer-store" }
+chamfer-media = { path = "crates/chamfer-media" }
+chamfer-compositor = { path = "crates/chamfer-compositor" }
+chamfer-audio = { path = "crates/chamfer-audio" }
+chamfer-index = { path = "crates/chamfer-index" }
+chamfer-render = { path = "crates/chamfer-render" }
+chamfer-agent = { path = "crates/chamfer-agent" }
+chamfer-server = { path = "crates/chamfer-server" }
+chamfer-ui = { path = "crates/chamfer-ui" }
+chamfer-cli = { path = "crates/chamfer-cli" }
