@@ -1,10 +1,10 @@
-# agent.md — Operating Contract for Chamfer
+# AGENTS.md — Operating Contract for Chamfer
 
 This file is binding for every AI agent (and every human) working in this repository.
 If instructions conflict, the order of precedence is:
 
 1. The user's explicit instruction for the current session.
-2. This file (`agent.md`).
+2. This file (`AGENTS.md`).
 3. `DECISIONS.md` (locked architecture decisions).
 4. `PROGRESS.md` (current task and state).
 5. `ROADMAP.md`.
@@ -30,7 +30,7 @@ If instructions conflict, the order of precedence is:
 
 | File | What it is | Who updates it |
 |---|---|---|
-| `agent.md` | This contract: workflow, rules, quality gates | Only when the workflow itself changes |
+| `AGENTS.md` | This contract: workflow, rules, quality gates | Only when the workflow itself changes |
 | `PROGRESS.md` | **Single source of truth** for status, active task, next tasks, handoff, session log | Every session, at start and end |
 | `ROADMAP.md` | Milestones, exit gates, release targets | Rarely; when the roadmap changes |
 | `DECISIONS.md` | Append-only log of locked architecture decisions (ADRs) | Whenever a decision is made or changed |
@@ -58,7 +58,7 @@ git log -5 --oneline
 
 Then read, in this order:
 
-1. `agent.md` (this file)
+1. `AGENTS.md` (this file)
 2. `PROGRESS.md` — header, `## Now`, and the current milestone's task rows
 3. `ROADMAP.md` — the current milestone's exit gate
 4. `DECISIONS.md` — locked decisions that affect the task
