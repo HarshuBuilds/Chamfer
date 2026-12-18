@@ -17,15 +17,18 @@ For anything larger than a small fix, open an issue first so design and scope ca
 - Windows PowerShell 5.1 or PowerShell 7 (`pwsh`)
 - FFmpeg + ffprobe on `PATH` (required from M1 onward)
 
-There is no Cargo workspace yet (M0 creates it). Once it exists, run the full gate before pushing:
+The Cargo workspace exists (created in M0). Run the full gate before pushing:
 
 ```powershell
-cargo fmt --check
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
+powershell -NoProfile -File scripts\progress.ps1 -Sync
 powershell -NoProfile -File scripts\progress.ps1
 ```
+
+Use `pwsh` instead of `powershell` on PowerShell 7, CI, Linux, or macOS. See [docs/demos/m0-gate.md](docs/demos/m0-gate.md) for the reproducible M0 CLI demo.
 
 ## Commit style
 

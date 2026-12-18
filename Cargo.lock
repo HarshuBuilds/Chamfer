@@ -141,6 +141,8 @@ name = "chamfer"
 version = "0.1.0"
 dependencies = [
  "chamfer-cli",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
