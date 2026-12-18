@@ -1,3 +1,5 @@
-fn main() {
-    println!("chamfer: not implemented yet");
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    chamfer_cli::run_cli()
 }
