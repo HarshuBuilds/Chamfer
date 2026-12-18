@@ -1,0 +1,50 @@
+# Binary and cache files
+*.mp4
+*.mov
+*.avi
+*.wav
+*.mp3
+*.wav
+*.jpg
+*.jpeg
+*.png
+*.ogg
+*.webm
+
+# FFmpeg sidecar artifacts
+ffmpeg-stderr.log
+*.tmp
+
+# Project bundle
+*.chamfer/
+project.json
+history/
+index.sqlite
+cache/
+proxies/
+thumbnails/
+waveforms/
+
+# Editor temp files
+*.swp
+*.swo
+*~
+
+# IDE files
+.vscode/
+.idea/
+*.code-workspace
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Rust
+target/
+Cargo.lock
+
+# Env
+.env
+
+# Plan file - not tracked in repo
+plan.md
