@@ -5,33 +5,35 @@
 
 - **Last updated:** 2026-12-19
 - **Current milestone:** M0
-- **Active task:** M0-02
+- **Active task:** M0-04
 - **Overall progress:** 1/78 (1%)
 
 ## Now
 
 ### Current focus
-M0-02 complete; next is M0-03 (`chamfer-time` exact integer time math).
+M0-04: implement `chamfer-model` entities with serde, JSON Schema, and invariants.
 
 ### In progress
-_none_
+M0-04 — writing project/sequence/track/clip/effect/keyframe/caption model, validation, schemas, and round-trip tests.
 
 ### Blocked
 _none_
 
 ### Next up
-1. M0-03 — Implement `chamfer-time` with exact integer time math
-2. M0-04 — Implement `chamfer-model` entities with serde, JSON Schema, and invariants
-3. M0-05 — Implement `chamfer-ops` core (`Op`, `OpBatch`, `Receipt`, validate, apply, rollback, invert)
-4. M0-06 — Implement overlap policies: `reject`, `override`, `push`, `split_and_insert`, `fit`
-5. M0-07 — Add property tests for random op sequences and undo/redo
+1. M0-05 — Implement `chamfer-ops` core (`Op`, `OpBatch`, `Receipt`, validate, apply, rollback, invert)
+2. M0-06 — Implement overlap policies: `reject`, `override`, `push`, `split_and_insert`, `fit`
+3. M0-07 — Add property tests for random op sequences and undo/redo
+4. M0-08 — Implement `chamfer-store` bundle (`.chamfer`), atomic save, autosave, crash journal, schema version, migrations
+5. M0-09 — Implement `chamfer-cli` commands: `init`, `import`, `probe`, `add-clip`, `split`, `trim`, `inspect`, `undo`, `redo`, with `--json`
 
 ### Handoff
 - Branch `deepai-code/complete-m0-milestone` completes M0 from M0-02 onward on top of merged M0-01 (`1e605d9`).
-- M0-02 added `.github/workflows/ci.yml` (fmt, clippy, test on ubuntu+windows, cargo-deny via EmbarkStudios/cargo-deny-action@v2) and `deny.toml` (MIT/Apache-2.0 permissive allowlist, yanked deny, unknown sources deny).
-- Verification: `cargo deny check` PASS (`advisories ok, bans ok, licenses ok, sources ok`); `powershell -NoProfile -File scripts\progress.ps1` PASS. `cargo-deny 0.22.3` installed locally.
-- `plan.md` is absent from this worktree; follow `PROGRESS.md`, `ROADMAP.md`, `DECISIONS.md`. Never commit `plan.md`.
-- Next action: claim M0-03 and implement `chamfer-time`.
+- M0-02: `.github/workflows/ci.yml` (fmt, clippy, test ubuntu+windows, cargo-deny) and `deny.toml`; `cargo deny check` PASS.
+- M0-03: `chamfer-time` implements `Tick`, `TICKS_PER_SECOND = 254_016_000_000`, `FrameRate` (rational, exact 23.976/29.97/59.94/24/25/30/50/60), `TimeRange`, `SampleRate` (48k/44.1k), and `Timecode` (non-drop + drop-frame 29.97/59.94). No floating-point seconds in model; `FrameRate::as_f64` is boundary-only. 13 unit tests pass.
+- Verification: `cargo test -p chamfer-time` (13 passed); `cargo clippy --workspace --all-targets -- -D warnings` PASS; `cargo fmt --all -- --check` PASS; `cargo deny check` PASS.
+- Environment: `pwsh` is not installed; use `powershell -NoProfile -File scripts\progress.ps1` (Windows PowerShell 5.1). `cargo-deny 0.22.3` is installed.
+- `plan.md` is absent from this worktree; follow `PROGRESS.md`, `ROADMAP.md`, `DECISIONS.md`.
+- Next action: implementing M0-04 `chamfer-model`, then M0-05 ops.
 
 ## Milestones
 
@@ -60,8 +62,8 @@ Tasks are worked in order unless a task is blocked. At most one task may be `In 
 |---|---|---|---|---|---|
 | M0-01 | Create Cargo workspace, crate skeletons, and app binaries `chamfer` + `chamferd` | `cargo check --workspace` passes with the crate layout in plan §5.3 | Done | 2026-12-19 | `cargo check --workspace` PASS; `cargo fmt --all -- --check` PASS; `cargo clippy --workspace --all-targets -D warnings` PASS; `cargo test --workspace` PASS (0 tests) |
 | M0-02 | Add CI quality gates (`fmt`, `clippy`, `test`, `cargo-deny`) and `deny.toml` | CI workflow is green on `master` and `cargo deny check` passes | Done | 2026-12-19 | `.github/workflows/ci.yml` + `deny.toml`; `cargo deny check` PASS (advisories/bans/licenses/sources ok); CI run on PR branch |
-| M0-03 | Implement `chamfer-time` (`Tick`, `FrameRate`, `TimeRange`, timecode) | Unit tests cover 23.976, 29.97, 59.94, and 48 kHz; no `f64` seconds in the model | Todo | - | - |
-| M0-04 | Implement `chamfer-model` entities with serde, JSON Schema, and invariants | Round-trip tests pass for project, sequence, track, clip, effect, keyframe, and caption | Todo | - | - |
+| M0-03 | Implement `chamfer-time` (`Tick`, `FrameRate`, `TimeRange`, timecode) | Unit tests cover 23.976, 29.97, 59.94, and 48 kHz; no `f64` seconds in the model | Done | 2026-12-19 | `cargo test -p chamfer-time` — 13 passed (23.976/29.97/59.94/48k/44.1k, drop-frame timecode, ranges); clippy/fmt/deny PASS |
+| M0-04 | Implement `chamfer-model` entities with serde, JSON Schema, and invariants | Round-trip tests pass for project, sequence, track, clip, effect, keyframe, and caption | In Progress | - | - |
 | M0-05 | Implement `chamfer-ops` core (`Op`, `OpBatch`, `Receipt`, validate, apply, rollback, invert) | Invalid batch rolls back atomically; inverse restores the prior state | Todo | - | - |
 | M0-06 | Implement overlap policies: `reject`, `override`, `push`, `split_and_insert`, `fit` | Each policy has unit tests and preserves track invariants | Todo | - | - |
 | M0-07 | Add property tests for random op sequences and undo/redo | 1,000 generated sequences preserve invariants and undo restores state | Todo | - | - |
@@ -195,4 +197,5 @@ Append one row per work session. Do not edit or delete older rows.
 | 2026-12-19 | Setup agent | Removed CLAUDE.md; renamed AGENTS.md to agent.md and updated references | - | M0-01 |
 | 2026-12-19 | Setup agent | Renamed agent.md back to AGENTS.md (standard name) and updated references | - | M0-01 |
 | 2026-12-19 | Iceman Free | M0-01: scaffolded Cargo workspace (13 crates + 2 apps) on `deepai-code/start-m0-01-workspace`; checks/fmt/clippy/test pass | eee6799 | M0-02 |
-| 2026-12-19 | Lead agent | M0-02: added CI quality gates workflow (fmt/clippy/test/deny) and deny.toml; `cargo deny check` passes | pending | M0-03 |
+| 2026-12-19 | Lead agent | M0-02: added CI quality gates workflow (fmt/clippy/test/deny) and deny.toml; `cargo deny check` passes | bc73758 | M0-03 |
+| 2026-12-19 | Lead agent | M0-03: implemented `chamfer-time` exact integer ticks, rational frame rates, timecode and sample rates; 13 tests pass | pending | M0-04 |
