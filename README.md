@@ -156,7 +156,7 @@ Build and test commands will be added here once the workspace lands.
 
 ## Contributing
 
-Read [AGENTS.md](AGENTS.md) before opening an issue or pull request — it is the operating contract for both AI agents and humans. Development setup, commit style, and license terms are in [CONTRIBUTING.md](CONTRIBUTING.md).
+Read [agent.md](agent.md) before opening an issue or pull request — it is the operating contract for both AI agents and humans. Development setup, commit style, and license terms are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

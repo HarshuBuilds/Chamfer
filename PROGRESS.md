@@ -1,6 +1,6 @@
 # Progress
 
-> Live state of Chamfer. `AGENTS.md` is the operating contract; this file is the single source of truth for what is done, what is active, and what comes next.
+> Live state of Chamfer. `agent.md` is the operating contract; this file is the single source of truth for what is done, what is active, and what comes next.
 > Agents: update this file at the start and end of every session, then run `powershell -NoProfile -File scripts/progress.ps1 -Sync` followed by `powershell -NoProfile -File scripts/progress.ps1`. On CI or with PowerShell 7, use `pwsh` instead of `powershell`.
 
 - **Last updated:** 2026-12-19
@@ -188,4 +188,5 @@ Append one row per work session. Do not edit or delete older rows.
 
 | Date | Actor | Summary | Commits | Next |
 |---|---|---|---|---|
-| 2026-12-19 | Setup agent | Initialized repo workflow: AGENTS.md, PROGRESS.md, ROADMAP.md, DECISIONS.md, licenses, progress validator, CI | - | M0-01 |
+| 2026-12-19 | Setup agent | Initialized repo workflow: agent.md, PROGRESS.md, ROADMAP.md, DECISIONS.md, licenses, progress validator, CI | - | M0-01 |
+| 2026-12-19 | Setup agent | Removed CLAUDE.md; renamed AGENTS.md to agent.md and updated references | - | M0-01 |

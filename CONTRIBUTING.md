@@ -4,7 +4,7 @@ Chamfer is an early-stage, solo-led open-source project. Issues, design feedback
 
 ## Before you start
 
-1. Read [`AGENTS.md`](AGENTS.md). It is the operating contract for agents and humans: task lifecycle, architecture laws, quality gates, and the end-of-session protocol.
+1. Read [`agent.md`](agent.md). It is the operating contract for agents and humans: task lifecycle, architecture laws, quality gates, and the end-of-session protocol.
 2. Check [`PROGRESS.md`](PROGRESS.md) for the active task and the next tasks. Work in progress is tracked there, not in ad-hoc TODOs.
 3. Skim [`DECISIONS.md`](DECISIONS.md) before proposing an architectural change. Changing a locked decision requires a new ADR.
 

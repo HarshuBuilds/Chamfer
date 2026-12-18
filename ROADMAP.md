@@ -118,6 +118,6 @@ Branches and versions, multi-agent locks, keyframe curve editing, color grading,
 ## How progress is tracked
 
 - [`PROGRESS.md`](PROGRESS.md) holds the live task board (78 tasks across M0–M6), the active task, the next three tasks, blockers, handoff notes, and the session log.
-- [`AGENTS.md`](AGENTS.md) defines the mandatory workflow every agent follows at the start and end of each session.
+- [`agent.md`](agent.md) defines the mandatory workflow every agent follows at the start and end of each session.
 - [`DECISIONS.md`](DECISIONS.md) records locked architecture decisions.
 - `scripts/progress.ps1` validates `PROGRESS.md`; CI enforces it on every push and pull request.
