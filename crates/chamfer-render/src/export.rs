@@ -3,11 +3,17 @@
 
 use crate::error::RenderError;
 use crate::eval::eval;
+use crate::qc::{
+    default_report_path, evaluate_qc, frame_step, write_qc_report, ExportExpectation, FrameSample,
+    QcConfig, QcEvaluation, QcFinding, QcMetrics, QcReport, QcSummary, QC_SCHEMA_VERSION,
+};
 use crate::render::FrameRenderer;
 use chamfer_audio::{ticks_to_samples, AudioBuffer};
 use chamfer_media::{EncodeJob, Frame, PixelFormat};
+use chamfer_model::TrackKind;
 use chamfer_model::{Project, Sequence};
 use chamfer_time::{FrameRate, Tick, TimeRange};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -28,6 +34,13 @@ pub struct ExportSettings {
     pub target_lufs: Option<f32>,
     /// True-peak ceiling in dBTP used when `target_lufs` is set.
     pub true_peak_db: f32,
+    /// Run QC on the export and write a `qc_report.json` report.
+    pub qc: bool,
+    /// Where to write the QC report (defaults to `qc_report.json` next to the
+    /// output file).
+    pub qc_report_path: Option<PathBuf>,
+    /// QC thresholds and toggles.
+    pub qc_config: QcConfig,
 }
 
 impl ExportSettings {
@@ -42,6 +55,9 @@ impl ExportSettings {
             keep_audio_wav: false,
             target_lufs: None,
             true_peak_db: -1.0,
+            qc: true,
+            qc_report_path: None,
+            qc_config: QcConfig::default(),
         }
     }
 }
@@ -101,6 +117,10 @@ pub struct ExportResult {
     pub loudness_before_lufs: f32,
     /// Gain applied by loudness normalization in dB (0 when not requested).
     pub loudness_gain_db: f32,
+    /// QC report produced for the exported file.
+    pub qc: QcReport,
+    /// Path where the QC report JSON was written.
+    pub qc_report_path: PathBuf,
 }
 
 fn sibling_hidden(output: &Path, suffix: &str) -> PathBuf {
@@ -270,6 +290,8 @@ where
 
         // 2. Frame loop + encode.
         let mut frames_done = 0u64;
+        let mut qc_samples: Vec<FrameSample> = Vec::new();
+        let qc_step = frame_step(total_frames, settings.qc_config.max_sampled_frames);
         let chunk_size = settings.chunk_frames.unwrap_or(0);
         if chunk_size > 0 && total_frames > chunk_size {
             for (chunk_index, chunk_path) in chunk_paths.iter().enumerate() {
@@ -295,6 +317,15 @@ where
                         .frame_rate
                         .frame_to_ticks(start_frame + local as i64)?;
                     let frame = render_frame(renderer, project, sequence, frame_time)?;
+                    if settings.qc && local % qc_step == 0 {
+                        qc_samples.push(FrameSample::from_rgba(
+                            (start_frame + local as i64) as u64,
+                            frame_time.get(),
+                            frame.width,
+                            frame.height,
+                            &frame.data,
+                        ));
+                    }
                     encoder.write_frame(&frame)?;
                     frames_done += 1;
                     on_progress(&ExportProgress {
@@ -342,6 +373,15 @@ where
                     .frame_rate
                     .frame_to_ticks(start_frame + index as i64)?;
                 let frame = render_frame(renderer, project, sequence, frame_time)?;
+                if settings.qc && index % qc_step == 0 {
+                    qc_samples.push(FrameSample::from_rgba(
+                        (start_frame + index as i64) as u64,
+                        frame_time.get(),
+                        frame.width,
+                        frame.height,
+                        &frame.data,
+                    ));
+                }
                 encoder.write_frame(&frame)?;
                 frames_done += 1;
                 on_progress(&ExportProgress {
@@ -368,6 +408,85 @@ where
             .frame_rate
             .frame_to_ticks(end_frame)?
             .saturating_sub(sequence.frame_rate.frame_to_ticks(start_frame)?);
+        // 3. Quality control on the exported file (writes qc_report.json).
+        let qc_report_path = settings
+            .qc_report_path
+            .clone()
+            .unwrap_or_else(|| default_report_path(&output_path));
+        let qc = if settings.qc {
+            let expects_audio = sequence
+                .tracks
+                .iter()
+                .any(|track| track.kind == TrackKind::Audio && !track.clips.is_empty());
+            let expected = ExportExpectation {
+                width,
+                height,
+                frame_rate: sequence.frame_rate,
+                duration_ticks,
+                expects_audio,
+            };
+            let mut extra_findings = Vec::new();
+            let probe = match renderer.backend().probe(&output_path) {
+                Ok(probe) => Some(probe),
+                Err(err) => {
+                    extra_findings.push(
+                        QcFinding::new(
+                            "export",
+                            "error",
+                            "export_probe_failed",
+                            format!(
+                                "cannot probe exported file '{}': {err}",
+                                output_path.display()
+                            ),
+                        )
+                        .detail("path", Value::String(output_path.display().to_string())),
+                    );
+                    None
+                }
+            };
+            let inputs = QcEvaluation {
+                frame_samples: if qc_samples.is_empty() {
+                    None
+                } else {
+                    Some(&qc_samples)
+                },
+                total_frames,
+                pcm: Some((
+                    audio_buffer.samples.as_slice(),
+                    audio_buffer.channels,
+                    audio_buffer.sample_rate,
+                )),
+                export: probe.as_ref().map(|probe| (probe, &expected)),
+            };
+            let mut report = evaluate_qc(
+                project,
+                Some(sequence),
+                renderer.base_dir(),
+                &settings.qc_config,
+                &inputs,
+            );
+            if !extra_findings.is_empty() {
+                report.findings.extend(extra_findings);
+                report.summary.checks_run.push("export".into());
+                report.finalize();
+            }
+            write_qc_report(&qc_report_path, &report)?;
+            report
+        } else {
+            QcReport {
+                schema_version: QC_SCHEMA_VERSION,
+                passed: true,
+                summary: QcSummary {
+                    errors: 0,
+                    warnings: 0,
+                    passed: true,
+                    checks_run: Vec::new(),
+                },
+                findings: Vec::new(),
+                metrics: QcMetrics::default(),
+                duration_ticks: duration_ticks.get(),
+            }
+        };
         let result = ExportResult {
             output_path: output_path.clone(),
             width,
@@ -387,6 +506,8 @@ where
             true_peak_db: final_loudness.true_peak_db,
             loudness_before_lufs,
             loudness_gain_db,
+            qc,
+            qc_report_path,
         };
         on_progress(&ExportProgress {
             stage: ExportStage::Done,
