@@ -6,3 +6,18 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+axum = { workspace = true }
+chamfer-agent = { workspace = true }
+chamfer-model = { workspace = true }
+chamfer-time = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { workspace = true }
+
+[dev-dependencies]
+futures-util = "0.3"
+http-body-util = "0.1"
+tempfile = "3"
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }
