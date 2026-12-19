@@ -3,8 +3,10 @@
 //! Usage: `chamfer-store-crash-helper <bundle> <existing:0|1> <crash_at> <clip_id> <start_sec>`
 //!
 //! `crash_at` is one of `none`, `after_journal`, `after_snapshot`, `after_oplog`,
-//! `after_autosave`. In debug builds, matching points abort the process inside
-//! the store commit protocol.
+//! `after_autosave`, `repair_snapshot`, `repair_oplog`, `repair_autosave`. In
+//! debug builds, matching points abort the process inside the store commit or
+//! repair protocol. When `clip_id` is `recover`, the helper only opens the
+//! bundle (triggering journal replay/repair) and prints the `OpenReport` JSON.
 
 use chamfer_model::{Clip, ClipId, Project, TrackId};
 use chamfer_ops::{Op, OpBatch, OverlapPolicy};
@@ -50,16 +52,24 @@ fn run(
     clip_id: &str,
     start_sec: i64,
 ) -> Result<(), StoreError> {
-    let mut bundle = if existing {
-        Bundle::open(path)?
-    } else {
-        Bundle::create(path, Project::new("Crash Test"))?
-    };
     if crash_at == "none" {
         std::env::remove_var("CHAMFER_TEST_CRASH_AT");
     } else {
         std::env::set_var("CHAMFER_TEST_CRASH_AT", crash_at);
     }
+    if clip_id == "recover" {
+        let (_bundle, report) = Bundle::open_with_report(path)?;
+        println!(
+            "{}",
+            serde_json::to_string(&report).map_err(|err| StoreError::Corrupt(err.to_string()))?
+        );
+        return Ok(());
+    }
+    let mut bundle = if existing {
+        Bundle::open(path)?
+    } else {
+        Bundle::create(path, Project::new("Crash Test"))?
+    };
     let secs = i64::from(i32::try_from(start_sec).unwrap_or(0));
     let clip = Clip::new(
         ClipId::new(clip_id),
