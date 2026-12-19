@@ -4,12 +4,19 @@
 //! through the engine, and commits it crash-safely. Commands support human
 //! output by default and compact machine-readable output with `--json`.
 
+pub mod m1;
 pub mod otio;
 
+pub use m1::{
+    CaptionAddArgs, ContactSheetArgs, EffectAddArgs, ExportArgs, KeyframeAddArgs, RenderFrameArgs,
+    TrackAudioArgs, TransitionAddArgs,
+};
+
+use chamfer_media::{FfmpegBackend, MediaBackend};
 use chamfer_model::{Asset, AssetId, AssetKind, Clip, ClipId, Project, Resolution, TrackId};
 use chamfer_ops::{Op, OpBatch, OpError, OverlapPolicy, Receipt};
 use chamfer_store::{Bundle, StoreError};
-use chamfer_time::{FrameRate, Tick, TimeError, Timecode};
+use chamfer_time::{FrameRate, SampleRate, Tick, TimeError, Timecode};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -51,6 +58,10 @@ pub enum CliError {
     ClipNotFound(String),
     #[error("not found: '{0}'")]
     NotFound(String),
+    #[error("model error: {0}")]
+    Model(#[from] chamfer_model::ModelError),
+    #[error(transparent)]
+    Render(#[from] chamfer_render::RenderError),
 }
 
 impl From<StoreError> for CliError {
@@ -100,6 +111,22 @@ pub enum Command {
     Redo(BundleArgs),
     /// Export the primary sequence as OpenTimelineIO JSON.
     ExportOtio(ExportOtioArgs),
+    /// Add an effect (video or audio) to a clip.
+    EffectAdd(EffectAddArgs),
+    /// Add a transition at a cut point on a track.
+    TransitionAdd(TransitionAddArgs),
+    /// Add a caption with optional style params.
+    CaptionAdd(CaptionAddArgs),
+    /// Add a keyframe to a clip property or effect param (time is timeline time).
+    KeyframeAdd(KeyframeAddArgs),
+    /// Set mute/solo on a track.
+    TrackAudio(TrackAudioArgs),
+    /// Render one preview frame at a timeline time to PNG.
+    RenderFrame(RenderFrameArgs),
+    /// Render a grid of preview frames to a PNG contact sheet.
+    ContactSheet(ContactSheetArgs),
+    /// Export the sequence to an MP4 (H.264/AAC) with optional chunking.
+    Export(ExportArgs),
 }
 
 #[derive(Debug, Args)]
@@ -161,6 +188,9 @@ pub struct AddClipArgs {
     /// Display name for the clip.
     #[arg(long)]
     pub name: Option<String>,
+    /// Source in-point inside the asset (defaults to 0).
+    #[arg(long)]
+    pub source_start: Option<String>,
     /// Explicit clip id (defaults to the next `clip-N` id).
     #[arg(long)]
     pub clip_id: Option<String>,
@@ -260,6 +290,14 @@ pub fn execute(cli: Cli) -> Result<String, CliError> {
         Command::Undo(args) => cmd_undo(args, json_output),
         Command::Redo(args) => cmd_redo(args, json_output),
         Command::ExportOtio(args) => cmd_export_otio(args, json_output),
+        Command::EffectAdd(args) => m1::cmd_effect_add(args, json_output),
+        Command::TransitionAdd(args) => m1::cmd_transition_add(args, json_output),
+        Command::CaptionAdd(args) => m1::cmd_caption_add(args, json_output),
+        Command::KeyframeAdd(args) => m1::cmd_keyframe_add(args, json_output),
+        Command::TrackAudio(args) => m1::cmd_track_audio(args, json_output),
+        Command::RenderFrame(args) => m1::cmd_render_frame(args, json_output),
+        Command::ContactSheet(args) => m1::cmd_contact_sheet(args, json_output),
+        Command::Export(args) => m1::cmd_export(args, json_output),
     }
 }
 
@@ -295,8 +333,8 @@ fn kind_from_path(path: &Path) -> AssetKind {
 
 /// Parse a CLI time/duration into exact ticks.
 ///
-/// Accepted forms: `<n>s` (seconds), `<n>ms`, `<n>t` (ticks), a bare integer
-/// (ticks), or `HH:MM:SS:FF` in the project frame rate.
+/// Accepted forms: `<n>s` or `<n.ns>s` (seconds), `<n>ms`, `<n>t` (ticks), a
+/// bare integer (ticks), or `HH:MM:SS:FF` in the project frame rate.
 fn parse_time(input: &str, frame_rate: FrameRate) -> Result<Tick, CliError> {
     let s = input.trim();
     if s.is_empty() {
@@ -310,10 +348,21 @@ fn parse_time(input: &str, frame_rate: FrameRate) -> Result<Tick, CliError> {
             .map_err(|_| CliError::InvalidTime(input.to_owned()))?;
         Tick::from_millis(millis)?
     } else if let Some(value) = s.strip_suffix('s') {
-        let seconds = value
-            .parse::<i64>()
-            .map_err(|_| CliError::InvalidTime(input.to_owned()))?;
-        Tick::from_seconds(seconds)?
+        if let Ok(seconds) = value.parse::<i64>() {
+            Tick::from_seconds(seconds)?
+        } else {
+            let seconds = value
+                .parse::<f64>()
+                .map_err(|_| CliError::InvalidTime(input.to_owned()))?;
+            if !seconds.is_finite() || seconds < 0.0 {
+                return Err(CliError::InvalidTime(input.to_owned()));
+            }
+            let ticks = (seconds * chamfer_time::TICKS_PER_SECOND as f64).round();
+            if !ticks.is_finite() || ticks > i64::MAX as f64 {
+                return Err(CliError::InvalidTime(input.to_owned()));
+            }
+            Tick::new(ticks as i64)
+        }
     } else if let Some(value) = s.strip_suffix('t') {
         let ticks = value
             .parse::<i64>()
@@ -496,9 +545,16 @@ fn cmd_import(args: ImportArgs, json_output: bool) -> Result<String, CliError> {
         Some(input) => parse_time(input, frame_rate)?,
         None => Tick::ZERO,
     };
+    let probed = FfmpegBackend::discover()
+        .ok()
+        .and_then(|backend| backend.probe(&args.file).ok());
     let kind = match &args.kind {
         Some(input) => parse_asset_kind(input)?,
-        None => kind_from_path(&args.file),
+        None => match &probed {
+            Some(probe) if probe.video.is_some() => AssetKind::Video,
+            Some(probe) if probe.audio.is_some() => AssetKind::Audio,
+            _ => kind_from_path(&args.file),
+        },
     };
     let name = args.name.unwrap_or_else(|| {
         args.file
@@ -511,8 +567,24 @@ fn cmd_import(args: ImportArgs, json_output: bool) -> Result<String, CliError> {
     let asset_id = AssetId::new(next_asset_id(bundle.project()));
     let mut asset = Asset::new(asset_id.clone(), name, args.file.display().to_string());
     asset.kind = kind;
-    asset.duration = duration;
+    asset.duration = if duration > Tick::ZERO {
+        duration
+    } else {
+        probed.as_ref().map_or(Tick::ZERO, |probe| probe.duration)
+    };
     asset.size_bytes = size_bytes;
+    if let Some(probe) = &probed {
+        if let Some(video) = &probe.video {
+            let (width, height) = video.display_dimensions();
+            asset.width = Some(width);
+            asset.height = Some(height);
+            asset.frame_rate = video.frame_rate;
+        }
+        if let Some(audio) = &probe.audio {
+            asset.sample_rate = Some(SampleRate(audio.sample_rate));
+            asset.channels = Some(audio.channels);
+        }
+    }
     let base_revision = bundle.revision();
     let receipt = bundle.apply(OpBatch::new(
         base_revision,
@@ -638,6 +710,9 @@ fn cmd_add_clip(args: AddClipArgs, json_output: bool) -> Result<String, CliError
         let name = args.name.clone().unwrap_or_else(|| clip_id.to_string());
         let mut clip = Clip::new(clip_id, name, start, duration);
         clip.asset_id = Some(asset.id.clone());
+        if let Some(input) = &args.source_start {
+            clip.source_start = parse_time(input, frame_rate)?;
+        }
         (start, duration, track_id, clip)
     };
     let base_revision = bundle.revision();
