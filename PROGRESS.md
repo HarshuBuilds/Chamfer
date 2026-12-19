@@ -5,28 +5,29 @@
 
 - **Last updated:** 2026-12-20
 - **Current milestone:** M5
-- **Active task:** M5-04
-- **Overall progress:** 61/78 (78%)
+- **Active task:** M5-05
+- **Overall progress:** 62/78 (79%)
 
 ## Now
 
 ### Current focus
-M5-04 — harden missing/offline media handling and relink UX so moving files offline and back relinks without project corruption.
+M5-05 — build Windows packaging (portable ZIP + MSI), FFmpeg setup check/downloader, and version info.
 
 ### In progress
-M5-04: audit missing-media detection, relink ops/UI/backend, and add end-to-end offline→relink tests.
+M5-05: add packaging scripts/installer artifacts, FFmpeg setup diagnostics/downloader, and version reporting.
 
 ### Blocked
 _none_
 
 ### Next up
-1. M5-05 — Build Windows packaging: portable ZIP + MSI, FFmpeg setup check/downloader, version info
-2. M5-06 — Run Windows QA matrix (GPU drivers, CPU fallback, VFR, rotation, portrait, odd frame rates) and fix critical bugs
-3. M5-07 — Write onboarding docs (install, first project, MCP setup, CLI reference, skills, troubleshooting)
-4. M5-08 — Cut the alpha release: tag, release notes, known limitations, feedback channel
-5. M5-09 — Run the external tester program (10 testers) and triage all reports
+1. M5-06 — Run Windows QA matrix (GPU drivers, CPU fallback, VFR, rotation, portrait, odd frame rates) and fix critical bugs
+2. M5-07 — Write onboarding docs (install, first project, MCP setup, CLI reference, skills, troubleshooting)
+3. M5-08 — Cut the alpha release: tag, release notes, known limitations, feedback channel
+4. M5-09 — Run the external tester program (10 testers) and triage all reports
+5. M5-10 — Complete the alpha gate review and update the roadmap for M6
 
 ### Handoff
+- M5-04 offline media / relink Done: `chamfer-agent::relink` missing detection + bounded deterministic folder scan (20k files, depth 16, case-insensitive unique match with exact-case tiebreak); new `media_relink` tool (30 tools total) supports list-missing, explicit `asset_id`+`path` validation, folder batch, `dry_run`, `asset_ids`, and verified receipts; UI media bin shows offline count + folder **Relink all** and validates explicit paths before applying one atomic `OpBatch` (single undo); `media_list` exposes `exists`; renderer caches keyed by asset id + resolved path so relink invalidates stale frames/streams; typed `RenderError::MissingMedia` and export preflight fail before creating temps/output; `Op::RelinkAsset` handles undo persistence. Tests: `cargo test -p chamfer-agent --test m5_relink` 1/1 PASS (offline move + reopen intact, error, bad path rejection, dry-run, batch relink, undo, render, persistence, relink back, explicit), `relink::tests` 2/2 PASS, `cargo test -p chamfer-ui --test m3_core relink` 2/2 PASS, `cargo test -p chamfer-render --test render export_reports_offline` 1/1 PASS; full gates `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check` PASS. Docs: `docs/relink.md`. Tool count tests updated to 30 (`chamfer-agent`, `chamfer-server`, `chamferd`).
 - M5-03 performance pass Done: sequential FFmpeg frame streaming with read-ahead (`FrameStream`/`Mp4FrameStream`, per-clip cursors in `FrameRenderer`), hardware H.264 encoder probing with Auto fallback (`EncoderChoice`, CLI `--encoder auto|hardware|software`), parallel RGBA→NV12 conversion + writer thread in `Mp4Encoder`, compositor opaque-top-layer fast path + occlusion culling, LUT/threshold sRGB conversion, fixed-point `resize_bilinear`. Repeatable release benchmark `apps/chamfer/examples/m5_bench.rs` run via `scripts/bench-m5.ps1`; recorded in `docs/benchmarks/m5.md` (open 100 clips 242.4 ms, cached scrub 18.3 ms, playback 31.3 ms/frame 32.0 fps, export 4.46 s 1.12× realtime `h264_qsv`, peak 931.1 MB — all PASS). Gates: fmt, clippy workspace `-D warnings`, `cargo test --workspace` (all pass), `cargo deny check` (advisories/bans/licenses/sources ok). New tests: media `sequential_frame_stream_matches_per_frame_decode`, `software_encoder_accepts_nv12_converted_frames`, `encoder_choice_resolves_software_and_auto_and_rejects_missing_hardware`; compositor `opaque_top_layer_occludes_lower_layers_and_returns_its_pixels`.
 - M5-02 crash recovery Done: store now exposes `Bundle::open_with_report` / `OpenReport` (migration, journal replay, replayed entries, repair, stale temp cleanup), cleans `.name.<pid>.tmp` in root/history/autosave, adds repair-time crash points (`repair_snapshot|repair_oplog|repair_autosave`), and `crash_helper` supports `clip_id = recover` to crash mid-repair. Export encodes/muxes to a pid-keyed hidden temp MP4 and atomically renames it onto the output after the encode finishes; failed/cancelled exports no longer delete an existing good output; `cleanup_stale_export_temps` removes dead-export temps for the same target; export crash injection via `CHAMFER_TEST_CRASH_EXPORT_AT` (`after_audio_mix|mid_encode|before_rename|after_rename`). Tests: `cargo test -p chamfer-store --test crash_recovery` 6/6 PASS (stress 8 rounds × 6 commits and repair kills); `cargo test -p chamfer --test m5_crash` 1/1 PASS (16.7 s, all four export kill points + fresh output + preservation + clean re-export); `cargo clippy -p chamfer-store -p chamfer-render -p chamfer --all-targets -- -D warnings` PASS; `chamfer-render` qc 4/4 + render 7/7 PASS. Docs: `docs/recovery.md`.
 - M5-01 QC engine Done: `crates/chamfer-render/src/qc.rs` (`QcConfig`, `QcReport` schema v1 with `summary`/`findings`/`metrics`, `analyze_timeline`, `analyze_captions` with `TextRenderer::measure` safe-area check, `analyze_frames` black/frozen runs, `analyze_pcm` LUFS/true-peak/clipping/silence, `analyze_export` stream/duration/A-V drift, `evaluate_qc`, `run_qc`, `write_qc_report` atomic, `human_summary`). Export always runs QC on produced frames/audio + probes the MP4 and writes `qc_report.json` next to the output (`ExportSettings.qc`, `qc_report_path`, `qc_config`; `ExportResult.qc`, `qc_report_path`); CLI `chamfer qc <bundle> [--export] [--report] [--no-frames] [--no-audio] [--target-lufs] [--true-peak-db] [--fail-on-error] [--json]`; tool `qc_report` supports `export`/`report`/`write`/`deep`/`check_frames`/`check_audio`/threshold args and returns `human_summary`/`report_path`; `qc-deliver` uses the engine. Golden fixtures `tests/fixtures/qc/{clean,issues,av_drift}.json` (regenerate with `UPDATE_GOLDEN=1 cargo test -p chamfer-render --test qc`). Tests: `chamfer-render` qc 4 + render 7 pass; `chamfer-cli` qc_commands 2 pass; `chamfer-agent` tools 9 pass; full `cargo test --workspace` passed with M5-01 changes. Docs: `docs/qc.md`. Note: existing `read_tools_return_compact_data_with_revision` now calls `qc_report` with `check_frames:false, check_audio:false` because its fake media placeholders cannot be decoded.
@@ -78,9 +79,9 @@ _none_
 | M2 | Agent MVP | 11/11 | Done | Weeks 10-13 |
 | M3 | Desktop MVP | 11/11 | Done | Weeks 14-21 |
 | M4 | Short-form workflows | 11/11 | Done | Weeks 22-27 |
-| M5 | Alpha hardening | 3/10 | In progress | Weeks 28-33 |
+| M5 | Alpha hardening | 4/10 | In progress | Weeks 28-33 |
 | M6 | Depth | 0/10 | Not started | Ongoing |
-| **Total** | | 61/78 (78%) | | |
+| **Total** | | 62/78 (79%) | | |
 <!-- progress:summary:end -->
 
 ## Task board
@@ -189,8 +190,8 @@ Tasks are worked in order unless a task is blocked. At most one task may be `In 
 | M5-01 | Implement the QC engine and `qc_report.json` (black/frozen frames, silence, clipping, LUFS, true peak, caption CPS/line length/safe area, missing media, stream/duration, A/V drift) | QC runs on export and findings match golden fixtures | Done | 2026-12-20 | `chamfer-render` `qc` 4/4 + `render` 7/7, `chamfer-cli` `qc_commands` 2/2, `chamfer-agent` `tools` 9/9, full `cargo test --workspace` PASS; golden fixtures `tests/fixtures/qc/{clean,issues,av_drift}.json`; `docs/qc.md` |
 | M5-02 | Harden crash recovery and autosave under forced kills during save and export | Stress test shows zero lost committed edits and clean reopen | Done | 2026-12-20 | `chamfer-store` `crash_recovery` 6/6 PASS (stress kills at all 4 commit points + repair kills + stale temps), `chamfer` `m5_crash` 1/1 PASS (export kill points, no partial output), clippy clean; `docs/recovery.md` |
 | M5-03 | Performance pass: scrub < 100 ms, smooth 1080p30 two-track playback, export ≥ 1× realtime with hardware encoder, open 100 clips < 2 s, memory < 2 GB | Benchmarks are recorded and green | Done | 2026-12-20 | `scripts/bench-m5.ps1` all rows PASS (`docs/benchmarks/m5.md`): open 242.4 ms, scrub 18.3 ms, playback 31.3 ms/frame 32.0 fps, export 4.46 s 1.12× realtime `h264_qsv`, peak 931.1 MB; fmt/clippy/`cargo test --workspace`/`cargo deny check` PASS |
-| M5-04 | Harden missing/offline media handling and relink UX | Moving files offline and back relinks without project corruption | In Progress | - | - |
-| M5-05 | Build Windows packaging: portable ZIP + MSI, FFmpeg setup check/downloader, version info | A clean Windows machine installs and exports | Todo | - | - |
+| M5-04 | Harden missing/offline media handling and relink UX | Moving files offline and back relinks without project corruption | Done | 2026-12-20 | `media_relink` tool + folder scan + UI batch relink; `m5_relink` 1/1, `relink::tests` 2/2, UI relink 2/2, render offline export 1/1 PASS; fmt/clippy/`cargo test --workspace`/deny PASS; `docs/relink.md` |
+| M5-05 | Build Windows packaging: portable ZIP + MSI, FFmpeg setup check/downloader, version info | A clean Windows machine installs and exports | In Progress | - | - |
 | M5-06 | Run Windows QA matrix (GPU drivers, CPU fallback, VFR, rotation, portrait, odd frame rates) and fix critical bugs | Matrix results are recorded with no open critical issues | Todo | - | - |
 | M5-07 | Write onboarding docs (install, first project, MCP setup for agents, CLI reference, skills, troubleshooting) | A new user follows the docs to a first export without help | Todo | - | - |
 | M5-08 | Cut the alpha release: tag, release notes, known limitations, feedback channel | Release artifacts and notes are published on GitHub | Todo | - | - |
@@ -254,3 +255,4 @@ Append one row per work session. Do not edit or delete older rows.
 | 2026-12-20 | M5 agent | M5-01 Done: QC engine (`chamfer-render::qc`) + `qc_report.json` on every export, CLI `chamfer qc`, `qc_report` tool, `qc-deliver` wiring, golden fixtures, `docs/qc.md`; full workspace tests PASS before commit | - | M5-02 |
 | 2026-12-20 | M5 agent | M5-02 Done: `OpenReport`/stale temp cleanup/repair crash points, atomic temp+rename export publication with crash injection, `crash_recovery` 6/6 and `m5_crash` 1/1 PASS, `docs/recovery.md` | - | M5-03 |
 | 2026-12-20 | M5 agent | M5-03 Done: streaming decode, hardware encoder Auto/QSV + NV12 pipeline, compositor fast paths, fixed-point downscale; release benchmark all green (`docs/benchmarks/m5.md`); fmt/clippy/workspace tests/deny PASS | - | M5-04 |
+| 2026-12-20 | M5 agent | M5-04 Done: offline media detection + folder/asset relink tool (`media_relink`), validated UI relink batch, path-keyed renderer caches, typed offline media errors, end-to-end tests; fmt/clippy/workspace tests/deny PASS; `docs/relink.md` | - | M5-05 |
