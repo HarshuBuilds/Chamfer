@@ -517,12 +517,26 @@ pub fn migrate_stored_project(value: Value) -> Result<StoredProject, StoreError>
         };
         return migrate_stored_project(serde_json::to_value(stored)?);
     }
-    let stored: StoredProject = serde_json::from_value(value)?;
+    let mut stored: StoredProject = serde_json::from_value(value)?;
     if stored.schema_version != BUNDLE_SCHEMA_VERSION {
         return Err(StoreError::Migration(format!(
             "no migration path from bundle schema {} to {}",
             stored.schema_version, BUNDLE_SCHEMA_VERSION
         )));
+    }
+    // Model schema v2 adds serde-defaulted fields on tracks (transitions,
+    // effects, mute/solo); the wrapped JSON needs only its version bumped.
+    if stored.project.schema_version < chamfer_model::MODEL_SCHEMA_VERSION {
+        if let Ok(mut project_value) = serde_json::to_value(&stored.project) {
+            if let Some(object) = project_value.as_object_mut() {
+                object.insert(
+                    "schema_version".into(),
+                    Value::from(chamfer_model::MODEL_SCHEMA_VERSION),
+                );
+            }
+            stored.project = serde_json::from_value(project_value)
+                .map_err(|err| StoreError::Migration(err.to_string()))?;
+        }
     }
     Ok(stored)
 }
