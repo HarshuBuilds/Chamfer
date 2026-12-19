@@ -6,6 +6,7 @@
 //! scopes, the folder allowlist, the audit log, and the op bus are shared.
 
 pub mod audit;
+pub mod demo;
 pub mod error;
 pub mod jobs;
 pub mod mcp;
