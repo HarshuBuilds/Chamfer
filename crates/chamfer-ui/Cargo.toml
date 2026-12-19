@@ -9,6 +9,7 @@ repository.workspace = true
 chamfer-agent = { workspace = true }
 chamfer-audio = { workspace = true }
 chamfer-compositor = { workspace = true }
+chamfer-index = { workspace = true }
 chamfer-media = { workspace = true }
 chamfer-model = { workspace = true }
 chamfer-ops = { workspace = true }
