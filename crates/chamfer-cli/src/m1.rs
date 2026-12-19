@@ -265,7 +265,7 @@ fn sequence_duration(project: &Project) -> Tick {
         .unwrap_or(Tick::ZERO)
 }
 
-fn open_frame_renderer() -> Result<FrameRenderer, CliError> {
+pub(crate) fn open_frame_renderer() -> Result<FrameRenderer, CliError> {
     let backend = FfmpegBackend::discover().map_err(chamfer_render::RenderError::Media)?;
     Ok(FrameRenderer::new(Arc::new(backend), None))
 }
@@ -768,6 +768,7 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
         keep_audio_wav: args.keep_audio,
         target_lufs: None,
         true_peak_db: -1.0,
+        ..ExportSettings::new(args.output.clone())
     };
     let mut renderer = open_frame_renderer()?;
     let cancel = AtomicBool::new(false);
@@ -819,10 +820,12 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
             "limiter_gain": result.limiter_gain,
             "audio_wav": result.audio_wav.as_ref().map(|p| p.display().to_string()),
             "progress_events": progress_events,
+            "qc_report": result.qc_report_path.display().to_string(),
+            "qc": result.qc.brief(),
         }));
     }
     Ok(format!(
-        "Exported {} ({}x{}, {}/{} fps, {} frames, {})\n  bytes: {}\n  audio peak: {:.2} dBFS (limiter gain {:.3})\n",
+        "Exported {} ({}x{}, {}/{} fps, {} frames, {})\n  bytes: {}\n  audio peak: {:.2} dBFS (limiter gain {:.3})\n  QC: {} ({} error(s), {} warning(s)) -> {}\n",
         result.output_path.display(),
         result.width,
         result.height,
@@ -832,6 +835,102 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
         format_time(result.duration_ticks, Some(frame_rate)),
         result.bytes,
         result.audio_peak_db,
-        result.limiter_gain
+        result.limiter_gain,
+        if result.qc.passed { "PASS" } else { "FAIL" },
+        result.qc.summary.errors,
+        result.qc.summary.warnings,
+        result.qc_report_path.display()
+    ))
+}
+
+#[derive(Debug, Args)]
+pub struct QcArgs {
+    pub bundle: PathBuf,
+    /// Verify this exported MP4 (stream, duration, and A/V drift checks).
+    #[arg(long)]
+    pub export: Option<PathBuf>,
+    /// Where to write the JSON report (defaults to `qc_report.json` next to
+    /// the export, or `<bundle>/logs/qc_report.json`).
+    #[arg(long)]
+    pub report: Option<PathBuf>,
+    /// Skip sampled-frame black/frozen checks.
+    #[arg(long)]
+    pub no_frames: bool,
+    /// Skip audio loudness/clipping/silence checks.
+    #[arg(long)]
+    pub no_audio: bool,
+    /// Integrated loudness target in LUFS.
+    #[arg(long)]
+    pub target_lufs: Option<f32>,
+    /// True-peak ceiling in dBTP.
+    #[arg(long)]
+    pub true_peak_db: Option<f32>,
+    /// Maximum number of sampled frames.
+    #[arg(long)]
+    pub max_frames: Option<u32>,
+    /// Return a non-zero exit code when QC reports blocking errors.
+    #[arg(long)]
+    pub fail_on_error: bool,
+}
+
+pub(crate) fn cmd_qc(args: QcArgs, json_output: bool) -> Result<String, CliError> {
+    let bundle = Bundle::open(&args.bundle)?;
+    let project = bundle.project().clone();
+    let sequence = project.sequence().cloned().ok_or(CliError::NoSequence)?;
+    let mut config = chamfer_render::QcConfig {
+        analyze_frames: !args.no_frames,
+        analyze_audio: !args.no_audio,
+        ..chamfer_render::QcConfig::default()
+    };
+    if let Some(max) = args.max_frames {
+        config.max_sampled_frames = max.max(1);
+    }
+    if let Some(target) = args.target_lufs {
+        config.target_lufs = Some(target);
+    }
+    if let Some(ceiling) = args.true_peak_db {
+        config.true_peak_ceiling_db = ceiling;
+    }
+    let mut renderer = open_frame_renderer()?;
+    let report = chamfer_render::run_qc(
+        &mut renderer,
+        &project,
+        &sequence,
+        args.export.as_deref(),
+        &config,
+        None,
+    )?;
+    let report_path = args.report.unwrap_or_else(|| {
+        args.export.as_deref().map_or_else(
+            || bundle.path().join("logs/qc_report.json"),
+            chamfer_render::default_report_path,
+        )
+    });
+    chamfer_render::write_qc_report(&report_path, &report)?;
+    if args.fail_on_error && !report.passed {
+        return Err(CliError::Usage(format!(
+            "QC failed with {} error(s); report: {}",
+            report.summary.errors,
+            report_path.display()
+        )));
+    }
+    if json_output {
+        let mut value = serde_json::to_value(&report)?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "report_path".into(),
+                Value::String(report_path.display().to_string()),
+            );
+            object.insert(
+                "human_summary".into(),
+                Value::String(chamfer_render::human_summary(&report)),
+            );
+        }
+        return json_text(&value);
+    }
+    Ok(format!(
+        "{}report: {}\n",
+        chamfer_render::human_summary(&report),
+        report_path.display()
     ))
 }
