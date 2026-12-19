@@ -4,6 +4,7 @@
 use crate::{CompositorError, FrameImage};
 use chamfer_model::Params;
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -339,6 +340,16 @@ fn select_font_family(font_system: &mut FontSystem) {
     }
 }
 
+/// Bounding box of a laid-out caption block in canvas pixels (inclusive of
+/// stroke and shadow padding).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextBounds {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
 /// Text renderer holding a font system, swash cache, and raster texture cache.
 pub struct TextRenderer {
     font_system: FontSystem,
@@ -392,6 +403,79 @@ impl TextRenderer {
     /// Clear the rasterized texture cache.
     pub fn clear_cache(&mut self) {
         self.raster_cache.clear();
+    }
+
+    /// Measure the canvas-pixel bounding box of a laid-out caption/title block
+    /// without rasterizing it (used by QC safe-area checks).
+    pub fn measure(
+        &mut self,
+        text: &str,
+        canvas_width: u32,
+        canvas_height: u32,
+        style: &TextStyle,
+    ) -> Result<Option<TextBounds>, CompositorError> {
+        if canvas_width == 0 || canvas_height == 0 {
+            return Err(CompositorError::InvalidText(
+                "canvas dimensions must be positive".into(),
+            ));
+        }
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        let font_size = style.font_size.clamp(1.0, canvas_height as f32 * 2.0);
+        let metrics = Metrics::new(font_size, font_size * 1.25);
+        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+        let max_width = (canvas_width as f32 * style.max_width_fraction.clamp(0.05, 1.0)).max(1.0);
+        buffer.set_size(Some(max_width), Some(canvas_height as f32 * 2.0));
+        let mut attrs = Attrs::new().family(Family::SansSerif);
+        if style.bold {
+            attrs.weight = Weight::BOLD;
+        }
+        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut self.font_system, false);
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for run in buffer.layout_runs() {
+            let run_top = run.line_top;
+            let run_bottom = run.line_top + run.line_height;
+            min_y = min_y.min(run_top);
+            max_y = max_y.max(run_bottom);
+            if run.line_w == 0.0 && run.glyphs.is_empty() {
+                continue;
+            }
+            let line_x0 = match style.align {
+                TextAlign::Left => 0.0,
+                TextAlign::Center => (max_width - run.line_w) * 0.5,
+                TextAlign::Right => max_width - run.line_w,
+            };
+            min_x = min_x.min(line_x0);
+            max_x = max_x.max(line_x0 + run.line_w);
+        }
+        if !min_x.is_finite() || !max_x.is_finite() || !min_y.is_finite() || !max_y.is_finite() {
+            return Ok(None);
+        }
+        let block_center_x = (min_x + max_x) * 0.5;
+        let block_center_y = (min_y + max_y) * 0.5;
+        let anchor_x = style.position[0].clamp(0.0, 1.0) * canvas_width as f32;
+        let anchor_y = style.position[1].clamp(0.0, 1.0) * canvas_height as f32;
+        let offset_x = (anchor_x - block_center_x).round();
+        let offset_y = (anchor_y - block_center_y).round();
+        let shadow_pad = if style.shadow {
+            style.shadow_offset[0]
+                .abs()
+                .max(style.shadow_offset[1].abs())
+        } else {
+            0.0
+        };
+        let pad = style.outline_width + shadow_pad;
+        Ok(Some(TextBounds {
+            x0: min_x + offset_x - pad,
+            y0: min_y + offset_y - pad,
+            x1: max_x + offset_x + pad,
+            y1: max_y + offset_y + pad,
+        }))
     }
 
     /// Rasterize a caption/title to a transparent full-canvas RGBA8 texture.
