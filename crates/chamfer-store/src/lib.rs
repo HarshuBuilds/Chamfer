@@ -82,6 +82,21 @@ struct OpLog {
     entries: Vec<LogEntry>,
 }
 
+/// What `Bundle::open_with_report` had to recover or clean during open.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenReport {
+    /// The stored snapshot was migrated to the current bundle schema.
+    pub migrated: bool,
+    /// A leftover commit journal was replayed.
+    pub journal_replayed: bool,
+    /// Number of op-log entries applied on top of the stored snapshot.
+    pub log_entries_replayed: usize,
+    /// The bundle files were rewritten to a consistent state.
+    pub repaired: bool,
+    /// Stale atomic-write temp files removed from the bundle.
+    pub cleaned_temp_files: usize,
+}
+
 /// An open, crash-safe project bundle with an authoritative engine.
 pub struct Bundle {
     path: PathBuf,
@@ -142,6 +157,12 @@ impl Bundle {
 
     /// Open a bundle, migrating its schema and replaying any crash journal.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        Self::open_with_report(path).map(|(bundle, _)| bundle)
+    }
+
+    /// Open a bundle and return a [`OpenReport`] describing any recovery,
+    /// repair, migration, or stale-temp cleanup that happened.
+    pub fn open_with_report(path: impl AsRef<Path>) -> Result<(Self, OpenReport), StoreError> {
         let path = path.as_ref().to_path_buf();
         if !path.is_dir() {
             return Err(StoreError::InvalidBundle(
@@ -149,6 +170,7 @@ impl Bundle {
                 "bundle directory does not exist".into(),
             ));
         }
+        let cleaned_temp_files = cleanup_stale_temp_files(&path)?;
 
         let (stored, migrated) = load_snapshot_with_fallback(&path)?;
 
@@ -251,6 +273,7 @@ impl Bundle {
         let mut project = stored.project;
         let mut running_revision = stored.revision;
         let log_ahead = entries.len() > oplog_len;
+        let mut log_entries_replayed = 0usize;
         for entry in entries
             .iter()
             .filter(|entry| entry.revision > stored.revision)
@@ -262,6 +285,7 @@ impl Bundle {
             let batch = OpBatch::new(running_revision, ops);
             chamfer_ops::apply_batch(&mut project, &batch)?;
             running_revision = entry.revision;
+            log_entries_replayed += 1;
         }
 
         let needs_repair = migrated
@@ -278,7 +302,14 @@ impl Bundle {
         if needs_repair {
             bundle.write_repair()?;
         }
-        Ok(bundle)
+        let report = OpenReport {
+            migrated,
+            journal_replayed: had_journal,
+            log_entries_replayed,
+            repaired: needs_repair,
+            cleaned_temp_files,
+        };
+        Ok((bundle, report))
     }
 
     #[must_use]
@@ -432,12 +463,15 @@ impl Bundle {
             project: self.engine.project().clone(),
         };
         atomic_write_json(&self.path.join("project.json"), &snapshot)?;
+        crash_point("repair_snapshot");
         let oplog = OpLog {
             schema_version: BUNDLE_SCHEMA_VERSION,
             entries: self.entries.clone(),
         };
         atomic_write_json(&self.path.join("history/oplog.json"), &oplog)?;
+        crash_point("repair_oplog");
         self.write_autosave(&self.engine)?;
+        crash_point("repair_autosave");
         let journal_path = self.path.join("history/journal.json");
         match fs::remove_file(&journal_path) {
             Ok(()) => {}
@@ -446,6 +480,36 @@ impl Bundle {
         }
         Ok(())
     }
+}
+
+/// Remove stale atomic-write temp files (`.name.<pid>.tmp`) left behind by a
+/// process killed mid-write.
+fn cleanup_stale_temp_files(bundle_path: &Path) -> Result<usize, StoreError> {
+    let mut removed = 0usize;
+    for directory in [
+        bundle_path.to_path_buf(),
+        bundle_path.join("history"),
+        bundle_path.join("autosave"),
+    ] {
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') && name.ends_with(".tmp") && entry.path().is_file() {
+                match fs::remove_file(entry.path()) {
+                    Ok(()) => removed += 1,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        }
+    }
+    Ok(removed)
 }
 
 fn load_snapshot_with_fallback(path: &Path) -> Result<(StoredProject, bool), StoreError> {
