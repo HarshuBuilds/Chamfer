@@ -14,9 +14,10 @@ A video editor built around one idea: **an agent should be able to work like an 
 
 ## Status
 
-**Foundation complete (M0).** The Cargo workspace, exact integer time, typed model and ops, crash-safe project store, CLI, OTIO export, and the M0 gate demo are in place. The next milestone is **M1 — Render core**: media probing/decoding, wgpu compositor, effects, text, audio mix, and MP4 export.
+**Render core complete (M1).** The CLI cuts a 60-second 1080p video with effects, a transition, captions, and audio, renders preview frames and contact sheets, and exports an MP4 — all through the headless engine. M0 (foundation) and M1 (render core) are done; the next milestone is **M2 — Agent MVP**: HTTP/WebSocket server, MCP tools, permissions, recipes, and the headless daemon.
 
 - **M0 gate demo:** [docs/demos/m0-gate.md](docs/demos/m0-gate.md)
+- **M1 gate demo:** [docs/demos/m1-gate.md](docs/demos/m1-gate.md)
 - **Live status and next task:** [PROGRESS.md](PROGRESS.md)
 - **Milestones and exit gates:** [ROADMAP.md](ROADMAP.md)
 - **Locked architecture decisions:** [DECISIONS.md](DECISIONS.md)
@@ -116,9 +117,9 @@ Chamfer is built from the protocol up for **multiple editors — human and machi
 7. **Agent-native** — compact reads, dry-run, receipts, permissions, attribution
 8. **UI is a client** — egui now; another frontend can replace it later
 
-## Repository layout (target)
+## Repository layout
 
-Created during M0:
+The workspace layout after M1 (crates not yet filled in are scaffolds for upcoming milestones):
 
 ```
 chamfer/
@@ -149,8 +150,8 @@ chamfer/
 
 The Cargo workspace builds today with Rust stable (edition 2024). Planned requirements and current scope:
 
-- Rust stable (edition 2024) — M0 works with no external media tools
-- FFmpeg and ffprobe on `PATH` (required from M1 onward)
+- Rust stable (edition 2024)
+- FFmpeg and ffprobe on `PATH` (required for media import, rendering, and export)
 - Windows 10/11 first; macOS and Linux after the alpha
 
 ```powershell
@@ -161,15 +162,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
 
-# Try the M0 CLI
+# Try the CLI (M0 edit commands + M1 render commands)
 target\debug\chamfer --help
 target\debug\chamfer init Sample.chamfer --name "Sample" --fps 30
 
-# Reproducible M0 gate demo (3-clip cut, undo/redo, crash replay, OTIO export)
-powershell -NoProfile -File scripts\demo-m0.ps1
+# Reproducible gate demos
+powershell -NoProfile -File scripts\demo-m0.ps1   # 3-clip cut, undo/redo, crash replay, OTIO export
+powershell -NoProfile -File scripts\demo-m1.ps1   # 60 s 1080p render: effects, captions, audio, MP4 export
 ```
 
-See [docs/demos/m0-gate.md](docs/demos/m0-gate.md) for the captured transcript and evidence. The progress validator is `powershell -NoProfile -File scripts\progress.ps1 -Sync` followed by `powershell -NoProfile -File scripts\progress.ps1` (use `pwsh` on CI, Linux, or macOS).
+See [docs/demos/m0-gate.md](docs/demos/m0-gate.md) and [docs/demos/m1-gate.md](docs/demos/m1-gate.md) for the captured transcripts and evidence. The progress validator is `powershell -NoProfile -File scripts\progress.ps1 -Sync` followed by `powershell -NoProfile -File scripts\progress.ps1` (use `pwsh` on CI, Linux, or macOS).
 
 ## Contributing
 
