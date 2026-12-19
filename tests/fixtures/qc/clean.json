@@ -1,0 +1,67 @@
+{
+  "duration_ticks": 1016064000000.0,
+  "findings": [],
+  "metrics": {
+    "audio": {
+      "analyzed": true,
+      "clipping_ranges": [],
+      "clipping_samples": 0.0,
+      "duration_ticks": 1016064000000.0,
+      "integrated_lufs": -20.7,
+      "sample_peak_db": -20.0,
+      "silence_ranges": [],
+      "true_peak_db": -20.0
+    },
+    "captions": {
+      "count": 1.0,
+      "max_cps": 7.3,
+      "max_line_chars": 11.0,
+      "safe_area_overflows": 0.0
+    },
+    "export": {
+      "audio_duration_ticks": 1016064000000.0,
+      "av_drift_ticks": 0.0,
+      "container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "container_duration_ticks": 1016064000000.0,
+      "duration_delta_ticks": 0.0,
+      "expected_duration_ticks": 1016064000000.0,
+      "frame_rate": "30/1",
+      "has_audio": true,
+      "has_video": true,
+      "height": 1080.0,
+      "video_duration_ticks": 1016064000000.0,
+      "width": 1920.0
+    },
+    "frames": {
+      "black_frames": 0.0,
+      "black_ranges": [],
+      "frame_duration_ticks": 8467200000.0,
+      "frozen_ranges": [],
+      "frozen_segments": 0.0,
+      "max_mean_luma": 195.0,
+      "min_mean_luma": 90.0,
+      "sampled_frames": 8.0
+    },
+    "timeline": {
+      "asset_count": 2.0,
+      "clip_count": 2.0,
+      "duration_ticks": 1016064000000.0,
+      "missing_media": 0.0,
+      "track_count": 3.0
+    }
+  },
+  "passed": true,
+  "schema_version": 1.0,
+  "summary": {
+    "checks_run": [
+      "timeline",
+      "captions",
+      "frames",
+      "audio",
+      "export"
+    ],
+    "errors": 0.0,
+    "passed": true,
+    "warnings": 0.0
+  }
+}
