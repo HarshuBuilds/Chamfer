@@ -3580,6 +3580,7 @@ fn handle_render_start(
         qc,
         qc_report_path: None,
         qc_config,
+        encoder: Default::default(),
     };
     let job_id = job.id.clone();
     let session_clone = session.clone();

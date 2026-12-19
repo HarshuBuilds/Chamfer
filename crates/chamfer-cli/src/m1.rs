@@ -195,6 +195,9 @@ pub struct ExportArgs {
     /// Keep the intermediate float WAV next to the output.
     #[arg(long)]
     pub keep_audio: bool,
+    /// H.264 encoder preference: auto (hardware if usable), hardware, or software.
+    #[arg(long, value_parser = ["auto", "hardware", "software"])]
+    pub encoder: Option<String>,
 }
 
 fn parse_param_pairs(pairs: &[String]) -> Result<Params, CliError> {
@@ -760,6 +763,16 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
     } else {
         None
     };
+    let encoder = match args.encoder.as_deref() {
+        None | Some("auto") => chamfer_media::EncoderChoice::Auto,
+        Some("hardware") => chamfer_media::EncoderChoice::Hardware,
+        Some("software") => chamfer_media::EncoderChoice::Software,
+        Some(other) => {
+            return Err(CliError::Usage(format!(
+                "unknown encoder '{other}' (expected auto, hardware, or software)"
+            )));
+        }
+    };
     let settings = ExportSettings {
         output_path: args.output.clone(),
         crf: args.crf,
@@ -768,6 +781,7 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
         keep_audio_wav: args.keep_audio,
         target_lufs: None,
         true_peak_db: -1.0,
+        encoder,
         ..ExportSettings::new(args.output.clone())
     };
     let mut renderer = open_frame_renderer()?;

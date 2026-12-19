@@ -50,26 +50,40 @@ pub fn resize_bilinear(image: &FrameImage, width: u32, height: u32) -> FrameImag
     let mut pixels = vec![0u8; width as usize * height as usize * 4];
     let src_w = image.width.max(1) as f32;
     let src_h = image.height.max(1) as f32;
+    let sw = image.width.max(1) as usize;
+    let src = &image.pixels;
+    // Precompute horizontal sample taps as 8-bit fixed-point weights.
+    let mut taps = Vec::with_capacity(width as usize);
+    for x in 0..width {
+        let fx = ((x as f32 + 0.5) * src_w / width as f32 - 0.5).clamp(0.0, src_w - 1.0);
+        let x0 = fx.floor() as u32;
+        let x1 = (x0 + 1).min(image.width.saturating_sub(1));
+        let wx = ((fx - x0 as f32) * 256.0).round().clamp(0.0, 256.0) as u32;
+        taps.push((x0 as usize, x1 as usize, wx));
+    }
     for y in 0..height {
         let fy = ((y as f32 + 0.5) * src_h / height as f32 - 0.5).clamp(0.0, src_h - 1.0);
         let y0 = fy.floor() as u32;
         let y1 = (y0 + 1).min(image.height.saturating_sub(1));
-        let wy = fy - y0 as f32;
-        for x in 0..width {
-            let fx = ((x as f32 + 0.5) * src_w / width as f32 - 0.5).clamp(0.0, src_w - 1.0);
-            let x0 = fx.floor() as u32;
-            let x1 = (x0 + 1).min(image.width.saturating_sub(1));
-            let wx = fx - x0 as f32;
-            let p00 = image.pixel(x0, y0);
-            let p10 = image.pixel(x1, y0);
-            let p01 = image.pixel(x0, y1);
-            let p11 = image.pixel(x1, y1);
-            let dst = ((y * width + x) * 4) as usize;
+        let wy = ((fy - y0 as f32) * 256.0).round().clamp(0.0, 256.0) as u32;
+        let inv_wy = 256 - wy;
+        let row0 = y0 as usize * sw;
+        let row1 = y1 as usize * sw;
+        let dst_row = y as usize * width as usize * 4;
+        for (x, &(x0, x1, wx)) in taps.iter().enumerate() {
+            let inv_wx = 256 - wx;
+            let i00 = (row0 + x0) * 4;
+            let i10 = (row0 + x1) * 4;
+            let i01 = (row1 + x0) * 4;
+            let i11 = (row1 + x1) * 4;
+            let dst = dst_row + x * 4;
             for channel in 0..4 {
-                let top = p00[channel] as f32 * (1.0 - wx) + p10[channel] as f32 * wx;
-                let bottom = p01[channel] as f32 * (1.0 - wx) + p11[channel] as f32 * wx;
-                let value = top * (1.0 - wy) + bottom * wy;
-                pixels[dst + channel] = value.round().clamp(0.0, 255.0) as u8;
+                let top =
+                    u32::from(src[i00 + channel]) * inv_wx + u32::from(src[i10 + channel]) * wx;
+                let bottom =
+                    u32::from(src[i01 + channel]) * inv_wx + u32::from(src[i11 + channel]) * wx;
+                let value = (top * inv_wy + bottom * wy + 32_768) >> 16;
+                pixels[dst + channel] = value.min(255) as u8;
             }
         }
     }

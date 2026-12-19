@@ -27,6 +27,13 @@ impl CpuRenderer {
         let width = scene.width as usize;
         let height = scene.height as usize;
         let bg = scene.background;
+        // Topmost full-frame opaque identity layer with no effects needs no
+        // compositing and preserves its sRGB bytes exactly.
+        if let Some(layer) = scene.layers.last() {
+            if layer_covers_canvas_opaque(layer, width, height) {
+                return FrameImage::new(scene.width, scene.height, layer.image.pixels.clone());
+            }
+        }
         // Canvas is premultiplied linear RGBA.
         let mut canvas = vec![[bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]]; width * height];
 
@@ -135,6 +142,24 @@ pub fn apply_parsed_effect(
     }
 }
 
+/// True when the layer is an opaque full-canvas image with identity
+/// transform/crop and no effects, so it hides every layer below it.
+fn layer_covers_canvas_opaque(layer: &Layer, out_w: usize, out_h: usize) -> bool {
+    layer.transform.is_identity()
+        && layer.crop.is_identity()
+        && layer.opacity >= 1.0
+        && layer.effects.is_empty()
+        && layer.image.width as usize == out_w
+        && layer.image.height as usize == out_h
+        && layer
+            .image
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255)
+}
+
 fn render_layer(
     layer: &Layer,
     out_w: usize,
@@ -146,6 +171,25 @@ fn render_layer(
     let crop = layer.crop.normalized();
     let transform = layer.transform;
     let opacity = layer.opacity.clamp(0.0, 1.0);
+    if transform.is_identity()
+        && crop.is_identity()
+        && src_w == out_w
+        && src_h == out_h
+        && pixels.len() == out_w * out_h * 4
+    {
+        // Fast path: pixel-aligned identity layer (bilinear at pixel centres
+        // samples the source exactly).
+        let mut buffer = Vec::with_capacity(out_w * out_h);
+        for pixel in pixels.as_chunks::<4>().0 {
+            buffer.push([
+                srgb_u8_to_linear(pixel[0]),
+                srgb_u8_to_linear(pixel[1]),
+                srgb_u8_to_linear(pixel[2]),
+                f32::from(pixel[3]) / 255.0 * opacity,
+            ]);
+        }
+        return Ok(buffer);
+    }
     let w_f = out_w as f32;
     let h_f = out_h as f32;
     let center_x = w_f * 0.5 + transform.translate_x;

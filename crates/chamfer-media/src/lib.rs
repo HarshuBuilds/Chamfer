@@ -21,8 +21,9 @@ pub use backend::{
     ticks_to_ffmpeg_seconds, AudioBuffer, FfmpegBackend, FrameEncoder, MediaAsset, MediaBackend,
     MIX_CHANNELS, MIX_SAMPLE_RATE,
 };
+pub use decode::FrameStream;
 pub use decode::{DecodeOpts, Frame, PixelFormat};
-pub use encode::{EncodeJob, Mp4Encoder};
+pub use encode::{resolve_video_encoder, EncodeJob, EncoderChoice, Mp4Encoder};
 pub use error::MediaError;
 pub use probe::{
     parse_probe_json, parse_seconds_to_ticks, probe_with, validate_v1_supported, AudioStreamInfo,

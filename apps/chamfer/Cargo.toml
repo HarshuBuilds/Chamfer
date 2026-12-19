@@ -12,5 +12,14 @@ chamfer-ui = { workspace = true }
 serde_json = "1"
 
 [dev-dependencies]
+chamfer-media = { workspace = true }
+chamfer-model = { workspace = true }
+chamfer-ops = { workspace = true }
+chamfer-render = { workspace = true }
+chamfer-store = { workspace = true }
 serde_json = "1"
 tempfile = "3"
+
+[[example]]
+name = "m5_bench"
+path = "examples/m5_bench.rs"

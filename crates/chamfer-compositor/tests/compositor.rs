@@ -587,6 +587,26 @@ fn transitions_endpoints_and_midpoints() {
 }
 
 #[test]
+fn opaque_top_layer_occludes_lower_layers_and_returns_its_pixels() {
+    let top = FrameImage::solid(32, 18, [10, 20, 30, 255]);
+    let bottom = FrameImage::solid(32, 18, [200, 100, 50, 255]);
+    let mut scene = Scene::new(32, 18);
+    scene.layers.push(Layer::new(bottom));
+    scene.layers.push(Layer::new(top.clone()));
+    let mut cpu = Renderer::new_cpu();
+    assert_eq!(cpu.render(&scene).expect("cpu render").pixels, top.pixels);
+    if let Ok(mut gpu) = Renderer::new_gpu() {
+        assert_eq!(gpu.render(&scene).expect("gpu render").pixels, top.pixels);
+    }
+    // A semi-transparent top layer must still blend both layers.
+    let mut blended = scene.clone();
+    blended.layers[1].opacity = 0.5;
+    let out = cpu.render(&blended).expect("blended render");
+    assert_ne!(out.pixels, top.pixels);
+    assert_ne!(out.pixels, blended.layers[0].image.pixels);
+}
+
+#[test]
 fn golden_frames_match() {
     let cpu = CpuRenderer::new();
     let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/compositor");

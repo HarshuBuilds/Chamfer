@@ -9,7 +9,7 @@ use crate::qc::{
 };
 use crate::render::FrameRenderer;
 use chamfer_audio::{ticks_to_samples, AudioBuffer};
-use chamfer_media::{EncodeJob, Frame, PixelFormat};
+use chamfer_media::{EncodeJob, EncoderChoice, Frame, PixelFormat};
 use chamfer_model::TrackKind;
 use chamfer_model::{Project, Sequence};
 use chamfer_time::{FrameRate, Tick, TimeRange};
@@ -41,6 +41,8 @@ pub struct ExportSettings {
     pub qc_report_path: Option<PathBuf>,
     /// QC thresholds and toggles.
     pub qc_config: QcConfig,
+    /// Hardware/software H.264 encoder preference.
+    pub encoder: EncoderChoice,
 }
 
 impl ExportSettings {
@@ -58,6 +60,7 @@ impl ExportSettings {
             qc: true,
             qc_report_path: None,
             qc_config: QcConfig::default(),
+            encoder: EncoderChoice::Auto,
         }
     }
 }
@@ -358,6 +361,7 @@ where
                     range: None,
                     audio_wav: None,
                     crf: settings.crf,
+                    encoder: settings.encoder,
                     frames: Vec::new(),
                 };
                 let mut encoder = renderer.backend().open_encoder(&job)?;
@@ -417,6 +421,7 @@ where
                 range: None,
                 audio_wav: Some(audio_path.clone()),
                 crf: settings.crf,
+                encoder: settings.encoder,
                 frames: Vec::new(),
             };
             let mut encoder = renderer.backend().open_encoder(&job)?;

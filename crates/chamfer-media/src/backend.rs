@@ -1,6 +1,6 @@
 //! `MediaBackend` trait and the FFmpeg sidecar implementation.
 
-use crate::decode::{DecodeOpts, Frame};
+use crate::decode::{DecodeOpts, Frame, FrameStream};
 use crate::encode::{EncodeJob, Mp4Encoder};
 use crate::error::MediaError;
 use crate::probe::{parse_probe_json, probe_with, validate_v1_supported, MediaProbe};
@@ -68,6 +68,20 @@ pub trait MediaBackend: Send + Sync {
 
     /// Create a streaming MP4 encoder that accepts raw RGBA frames.
     fn open_encoder(&self, job: &EncodeJob) -> Result<Box<dyn FrameEncoder>, MediaError>;
+
+    /// Optionally open a sequential decoder starting at `start_time`.
+    ///
+    /// Backends that cannot stream return `Ok(None)`; callers then fall back
+    /// to per-frame [`MediaBackend::decode_frame`].
+    fn open_frame_stream(
+        &self,
+        asset: &MediaAsset,
+        start_time: Tick,
+        opts: &DecodeOpts,
+    ) -> Result<Option<Box<dyn FrameStream>>, MediaError> {
+        let _ = (asset, start_time, opts);
+        Ok(None)
+    }
 
     /// Concatenate GOP-aligned MP4 video segments and mux optional audio.
     fn concat_segments(
@@ -153,6 +167,17 @@ impl MediaBackend for FfmpegBackend {
     fn open_encoder(&self, job: &EncodeJob) -> Result<Box<dyn FrameEncoder>, MediaError> {
         let encoder = Mp4Encoder::start(&self.sidecar.ffmpeg, job)?;
         Ok(Box::new(encoder))
+    }
+
+    fn open_frame_stream(
+        &self,
+        asset: &MediaAsset,
+        start_time: Tick,
+        opts: &DecodeOpts,
+    ) -> Result<Option<Box<dyn FrameStream>>, MediaError> {
+        let stream =
+            crate::decode::Mp4FrameStream::start(&self.sidecar.ffmpeg, asset, start_time, opts)?;
+        Ok(Some(Box::new(stream)))
     }
 
     fn concat_segments(
