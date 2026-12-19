@@ -26,6 +26,7 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 | [013](#adr-013--axum-http--websocket-server-and-hand-written-json-rpc-mcp-transports) | axum HTTP + WebSocket server and hand-written JSON-RPC MCP transports | Accepted | 2026-12-19 |
 | [014](#adr-014--actor-tokens-permissions-audit-log-and-sqlite-jobindex-stores) | Actor tokens, permissions, audit log, and SQLite job/index stores | Accepted | 2026-12-19 |
 | [015](#adr-015--desktop-ui-as-a-pure-client-with-embedded-server-and-audio-clock) | Desktop UI as a pure client with embedded server and audio clock | Accepted | 2026-12-19 |
+| [016](#adr-016--allow-unlicense-for-optional-whisper-rs-transcription) | Allow Unlicense for optional whisper-rs transcription | Accepted | 2026-12-20 |
 
 ---
 
@@ -206,6 +207,18 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 **Decision.** `chamfer-ui` is a pure client: it reads immutable `DocumentSnapshot` values from the shared `ProjectSession` and sends every edit (move, trim, split, effect/keyframe/caption changes, relink, undo, redo, import, render) through `call_tool` as the local human actor. The desktop binary starts an embedded `chamfer-server` on `127.0.0.1` with the human owner and one agent actor, registers the UI's session with it, and drives the UI from live session events (activity feed, agent pulses, follow mode, proposals/approvals, per-agent undo, kill switch). Playback uses a 48 kHz audio sample clock as the master clock (audio output is not wired to a device in v1); J/K/L shuttle, looping, stepping, safe areas, compare, and proxy/original preview all stay in UI state, and preview frames come from the same `FrameRenderer::render_at` single evaluator as export (proxy downscales to a 540 px long edge). `chamfer-ops` gains `RelinkAsset { asset_id, path }` (undoable, validated, permission-tracked) for missing-media repair. Linked A/V uses a model-level heuristic (same asset, start, and duration on another video/audio track) because schema v2 has no link-group field. Redo is executed through `Bundle::redo` and publishes an `ops` event; suggest-mode proposals from `op_apply`/`recipe_run` are published as `proposal` events for the UI approval queue. Every committed batch autosaves through the store; a leftover journal on open is shown as recovered. The headless `HeadlessUi` harness drives the real `ChamferApp::ui` on an egui context (clearing texture deltas since there is no painter) for tests and the M3 gate demo. The `eframe`/`egui` `default_fonts` feature is disabled: the only bundled font data is Chamfer's Roboto regular/bold (ADR-012), which keeps third-party font licenses (`OFL-1.1`, `Ubuntu-font-1.0` in `epaint_default_fonts`) out of the dependency graph and keeps `cargo deny check licenses` green.
 
 **Consequences.** UI state is disposable and rebuilds from the session snapshot; stale edits surface a visible conflict with reload/retry instead of corrupting state. New UI capabilities that need new mutations must add a typed op and a tool path rather than mutating the bundle directly. Per-agent undo applies stored backward ops as a new batch when the target is not the latest revision. The M3 gate runs without a native window (frame-driven headless harness) and requires `ffmpeg`/`ffprobe`; real-window launch is checked manually.
+
+---
+
+## ADR-016 — Allow Unlicense for optional whisper-rs transcription
+
+**Status:** Accepted · 2026-12-20
+
+**Context.** M4-02 adds a default-off `whisper-rs` Cargo feature in `chamfer-index` for in-process whisper.cpp transcription. `whisper-rs 0.16.0` and `whisper-rs-sys 0.15.0` are released under the `Unlicense`, which is not in the `deny.toml` allow list, so the CI `cargo-deny-action` (which checks `--all-features`) rejected them even though the default build never compiles them.
+
+**Decision.** Allow `Unlicense` in `deny.toml` alongside the existing permissive licenses. The Unlicense is an OSI-approved public-domain dedication compatible with MIT OR Apache-2.0; GPL/AGPL/PolyForm and other incompatible terms stay forbidden. The feature remains optional and off by default, and no whisper-rs code is vendored or compiled in the default build.
+
+**Consequences.** `cargo deny check` and the CI action's `--all-features` graph accept `whisper-rs`/`whisper-rs-sys`; enabling the feature still requires cmake/libclang and a C/C++ toolchain. Future `Unlicense` dependencies are allowed by policy without further ADRs.
 
 ---
 

@@ -766,6 +766,8 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
         range,
         chunk_frames: args.chunk_frames,
         keep_audio_wav: args.keep_audio,
+        target_lufs: None,
+        true_peak_db: -1.0,
     };
     let mut renderer = open_frame_renderer()?;
     let cancel = AtomicBool::new(false);

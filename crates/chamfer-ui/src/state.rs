@@ -178,6 +178,8 @@ pub struct TimelineView {
     pub viewport_width: f32,
     pub drag: Option<TimelineDrag>,
     pub selection_tool: bool,
+    /// Timeline ticks of stored scene cuts for video clips.
+    pub scene_markers: Vec<i64>,
 }
 
 impl Default for TimelineView {
@@ -199,6 +201,7 @@ impl TimelineView {
             viewport_width: 800.0,
             drag: None,
             selection_tool: true,
+            scene_markers: Vec::new(),
         }
     }
 }
@@ -421,6 +424,41 @@ impl ChamferApp {
         }
         self.playhead = self.preview.clock.position;
         self.prune_selection();
+        let mut markers = Vec::new();
+        if let Some(sequence) = self.doc.project.sequence() {
+            if let Some(backend) = self.backend.clone() {
+                let index = backend
+                    .session
+                    .index
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                for track in sequence
+                    .tracks
+                    .iter()
+                    .filter(|track| track.kind == chamfer_model::TrackKind::Video)
+                {
+                    for clip in &track.clips {
+                        let Some(asset_id) = &clip.asset_id else {
+                            continue;
+                        };
+                        if let Ok(Some(chamfer_index::AnalysisData::Scenes(scenes))) =
+                            index.get_typed(asset_id.as_str(), "scenes")
+                        {
+                            let source_start = clip.source_start.get();
+                            let source_end = source_start + clip.duration.get();
+                            for cut in scenes.cuts {
+                                if cut.at_ticks >= source_start && cut.at_ticks < source_end {
+                                    markers.push(clip.start.get() + (cut.at_ticks - source_start));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        markers.sort_unstable();
+        markers.dedup();
+        self.timeline.scene_markers = markers;
     }
 
     fn prune_selection(&mut self) {

@@ -7,9 +7,14 @@
 //! duck a music bus with a dialogue sidechain.
 
 pub mod error;
+pub mod loudness;
 pub mod wav;
 
 pub use error::AudioError;
+pub use loudness::{
+    integrated_lufs, measure as measure_loudness, normalize as normalize_loudness, true_peak_dbfs,
+    LoudnessMeasurement, LoudnessNormalization,
+};
 pub use wav::{decode_wav, encode_wav_f32, read_wav, write_wav_f32};
 
 pub use chamfer_media::AudioBuffer;
@@ -46,6 +51,8 @@ pub struct AudioMix {
     pub limiter_gain: f32,
     /// Timeline duration that was mixed.
     pub duration_ticks: Tick,
+    /// Integrated loudness and true peak of the limited master.
+    pub loudness: LoudnessMeasurement,
 }
 
 impl AudioMix {
@@ -58,6 +65,18 @@ impl AudioMix {
     #[must_use]
     pub fn peak_db(&self) -> f32 {
         peak_dbfs(&self.master.samples)
+    }
+
+    /// Master integrated loudness in LUFS.
+    #[must_use]
+    pub fn integrated_lufs(&self) -> f32 {
+        self.loudness.integrated_lufs
+    }
+
+    /// Master true peak in dBTP.
+    #[must_use]
+    pub fn true_peak_db(&self) -> f32 {
+        self.loudness.true_peak_db
     }
 }
 
@@ -150,8 +169,121 @@ enum ParsedAudioEffect {
 pub fn is_audio_effect_kind(kind: &str) -> bool {
     matches!(
         kind,
-        "audio.gain" | "audio.pan" | "audio.fades" | "audio.fade_in" | "audio.fade_out"
+        "audio.gain"
+            | "audio.pan"
+            | "audio.fades"
+            | "audio.fade_in"
+            | "audio.fade_out"
+            | "audio.duck"
     )
+}
+
+/// Sidechain ducking parameters (`audio.duck`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DuckParams {
+    pub threshold_db: f32,
+    /// Bus gain in dB while the sidechain is above the threshold (negative).
+    pub duck_db: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+}
+
+impl Default for DuckParams {
+    fn default() -> Self {
+        Self {
+            threshold_db: -30.0,
+            duck_db: -12.0,
+            attack_ms: 40.0,
+            release_ms: 250.0,
+        }
+    }
+}
+
+fn parse_duck(effect: &Effect) -> Option<DuckParams> {
+    if !effect.enabled || effect.kind != "audio.duck" {
+        return None;
+    }
+    let mut params = DuckParams::default();
+    if let Ok(Some(value)) = number_param(&effect.params, "threshold_db") {
+        params.threshold_db = value;
+    }
+    let mut duck_value: Option<f32> = None;
+    for key in ["duck_db", "gain_db", "reduction_db"] {
+        if let Ok(Some(value)) = number_param(&effect.params, key) {
+            duck_value = Some(value);
+            break;
+        }
+    }
+    if let Some(value) = duck_value {
+        params.duck_db = if value > 0.0 { -value } else { value };
+    }
+    if let Ok(Some(value)) = number_param(&effect.params, "attack_ms") {
+        params.attack_ms = value.max(1.0);
+    }
+    if let Ok(Some(value)) = number_param(&effect.params, "release_ms") {
+        params.release_ms = value.max(1.0);
+    }
+    Some(params)
+}
+
+fn duck_params_for_track(track: &Track) -> Option<DuckParams> {
+    track.effects.iter().find_map(parse_duck).or_else(|| {
+        track
+            .clips
+            .iter()
+            .flat_map(|clip| clip.effects.iter())
+            .find_map(parse_duck)
+    })
+}
+
+/// Duck each bus with an `audio.duck` effect against the summed signal of all
+/// other non-ducked buses (dialogue sidechain).
+fn apply_bus_ducking(buses: &mut [TrackBus], configs: &[Option<DuckParams>]) {
+    let Some(frames) = buses
+        .first()
+        .map(|bus| bus.buffer.samples.len() / 2)
+        .filter(|frames| *frames > 0)
+    else {
+        return;
+    };
+    let sample_rate = SAMPLE_RATE as f32;
+    let count = buses.len();
+    for index in 0..count {
+        let Some(config) = configs.get(index).copied().flatten() else {
+            continue;
+        };
+        let mut sidechain = vec![0.0f32; frames];
+        for (other_index, bus) in buses.iter().enumerate() {
+            if other_index == index || configs.get(other_index).is_some_and(Option::is_some) {
+                continue;
+            }
+            let samples = &bus.buffer.samples;
+            let other_frames = (samples.len() / 2).min(frames);
+            for frame in 0..other_frames {
+                let peak = samples[frame * 2].abs().max(samples[frame * 2 + 1].abs());
+                if peak > sidechain[frame] {
+                    sidechain[frame] = peak;
+                }
+            }
+        }
+        let attack = (-1.0 / (config.attack_ms / 1000.0 * sample_rate)).exp();
+        let release = (-1.0 / (config.release_ms / 1000.0 * sample_rate)).exp();
+        let ducked_gain = db_to_amplitude(config.duck_db).clamp(0.0, 1.0);
+        let mut gain = 1.0f32;
+        let samples = &mut buses[index].buffer.samples;
+        for frame in 0..frames {
+            let level_db = amplitude_to_db(sidechain[frame]);
+            let target = if level_db > config.threshold_db {
+                ducked_gain
+            } else {
+                1.0
+            };
+            let coefficient = if target < gain { attack } else { release };
+            gain = target + (gain - target) * coefficient;
+            samples[frame * 2] *= gain;
+            samples[frame * 2 + 1] *= gain;
+        }
+    }
 }
 
 fn number_param(params: &chamfer_model::Params, key: &str) -> Result<Option<f32>, AudioError> {
@@ -243,6 +375,8 @@ fn parse_audio_effect(effect: &Effect) -> Result<Option<ParsedAudioEffect>, Audi
         "audio.fade_out" => {
             ParsedAudioEffect::FadeOut(fade_seconds(params, &["duration", "seconds"], kind)?)
         }
+        // Ducking needs the other buses and is applied after bus mixing.
+        "audio.duck" => return Ok(None),
         other => return Err(AudioError::UnknownEffect(other.to_owned())),
     };
     Ok(Some(parsed))
@@ -404,7 +538,7 @@ where
     let any_solo = audio_tracks.iter().any(|track| track.solo);
 
     let mut buses = Vec::new();
-    for track in audio_tracks {
+    for track in &audio_tracks {
         if any_solo && !track.solo {
             continue;
         }
@@ -460,6 +594,13 @@ where
         });
     }
 
+    let duck_configs: Vec<Option<DuckParams>> = audio_tracks
+        .iter()
+        .filter(|track| !(any_solo && !track.solo))
+        .map(|track| duck_params_for_track(track))
+        .collect();
+    apply_bus_ducking(&mut buses, &duck_configs);
+
     let mut master = AudioBuffer {
         sample_rate: SAMPLE_RATE,
         channels: CHANNELS,
@@ -471,11 +612,13 @@ where
         }
     }
     let limiter_gain = limiter(&mut master.samples, DEFAULT_LIMITER_CEILING_DB);
+    let loudness = measure_loudness(&master.samples, CHANNELS, SAMPLE_RATE);
     Ok(AudioMix {
         master,
         buses,
         limiter_gain,
         duration_ticks,
+        loudness,
     })
 }
 

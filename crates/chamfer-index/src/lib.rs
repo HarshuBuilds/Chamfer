@@ -2,9 +2,13 @@
 //!
 //! Analysis results (transcripts, scene cuts, beats, silence) are stored in
 //! SQLite next to the project bundle, keyed by asset id and analysis kind.
-//! M2 provides deterministic fixture generation; M4 replaces the heuristics
-//! with whisper, scene detection, beat tracking, and VAD while keeping the
-//! stored JSON schemas stable.
+//! M2 provides deterministic fixture generation; M4 adds content-hash keyed
+//! jobs, whisper/VAD/scene/beat helpers, caption import/export, and FTS5
+//! transcript search while keeping the stored JSON schemas stable.
+
+pub mod captions;
+pub mod detect;
+pub mod whisper;
 
 use chamfer_time::{Tick, TICKS_PER_SECOND};
 use rusqlite::{params, Connection};
@@ -89,6 +93,41 @@ pub struct Silence {
     pub ranges: Vec<SilenceRange>,
 }
 
+/// Subject hints (people/products) for guided reframing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubjectHint {
+    pub label: String,
+    pub start_ticks: i64,
+    pub end_ticks: i64,
+    /// Normalized horizontal focus in `[0, 1]` (0 = left, 1 = right).
+    pub focus_x: f32,
+    /// Normalized vertical focus in `[0, 1]` (0 = top, 1 = bottom).
+    pub focus_y: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+}
+
+impl Default for SubjectHint {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            start_ticks: 0,
+            end_ticks: 0,
+            focus_x: 0.5,
+            focus_y: 0.5,
+            asset_id: None,
+        }
+    }
+}
+
+/// Subject hints for one asset.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Subjects {
+    pub hints: Vec<SubjectHint>,
+}
+
 /// Typed analysis result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
@@ -97,6 +136,154 @@ pub enum AnalysisData {
     Scenes(Scenes),
     Beats(Beats),
     Silence(Silence),
+    Subjects(Subjects),
+}
+
+/// Beat estimate plus a confidence score in `[0, 1]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BeatResult {
+    pub beats: Beats,
+    pub confidence: f64,
+}
+
+/// Analysis job status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+impl JobStatus {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobStatus::Queued => "queued",
+            JobStatus::Running => "running",
+            JobStatus::Done => "done",
+            JobStatus::Failed => "failed",
+            JobStatus::Cancelled => "cancelled",
+            JobStatus::Interrupted => "interrupted",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        match text {
+            "running" => JobStatus::Running,
+            "done" => JobStatus::Done,
+            "failed" => JobStatus::Failed,
+            "cancelled" => JobStatus::Cancelled,
+            "interrupted" => JobStatus::Interrupted,
+            _ => JobStatus::Queued,
+        }
+    }
+
+    /// Jobs in this state can be claimed by a worker.
+    #[must_use]
+    pub fn claimable(self) -> bool {
+        matches!(self, JobStatus::Queued | JobStatus::Interrupted)
+    }
+}
+
+/// Durable analysis job keyed by asset content hash, kind, and options hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalysisJob {
+    pub job_key: String,
+    pub asset_id: String,
+    pub kind: String,
+    pub content_hash: String,
+    pub options_hash: String,
+    pub status: JobStatus,
+    pub progress: i32,
+    #[serde(default)]
+    pub message: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// One full-text transcript search hit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptSearchHit {
+    pub asset_id: String,
+    pub snippet: String,
+}
+
+/// BLAKE3 content hash of a byte slice, as lowercase hex.
+#[must_use]
+pub fn content_hash(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+/// BLAKE3 content hash of a file.
+pub fn content_hash_file(path: impl AsRef<Path>) -> Result<String, IndexError> {
+    let bytes = std::fs::read(path)?;
+    Ok(content_hash(&bytes))
+}
+
+/// Deterministic job key from content hash, kind, and options hash.
+#[must_use]
+pub fn job_key(content_hash: &str, kind: &str, options_hash: &str) -> String {
+    content_hash_of_parts(&[content_hash, kind, options_hash])
+}
+
+fn content_hash_of_parts(parts: &[&str]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update(&[0]);
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs() as i64)
+}
+
+fn upsert_transcript_fts(
+    conn: &Connection,
+    asset_id: &str,
+    payload: &str,
+) -> Result<(), IndexError> {
+    conn.execute(
+        "DELETE FROM transcript_fts WHERE asset_id = ?1",
+        params![asset_id],
+    )?;
+    if let Ok(transcript) = serde_json::from_str::<Transcript>(payload) {
+        let words = transcript
+            .words
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        conn.execute(
+            "INSERT INTO transcript_fts (asset_id, text, words) VALUES (?1, ?2, ?3)",
+            params![asset_id, transcript.text, words],
+        )?;
+    }
+    Ok(())
+}
+
+fn row_to_job(row: &rusqlite::Row<'_>) -> Result<AnalysisJob, rusqlite::Error> {
+    let status: String = row.get(5)?;
+    Ok(AnalysisJob {
+        job_key: row.get(0)?,
+        asset_id: row.get(1)?,
+        kind: row.get(2)?,
+        content_hash: row.get(3)?,
+        options_hash: row.get(4)?,
+        status: JobStatus::parse(&status),
+        progress: row.get(6)?,
+        message: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+    })
 }
 
 /// SQLite-backed analysis index.
@@ -122,7 +309,47 @@ impl Index {
                  kind TEXT NOT NULL,
                  payload TEXT NOT NULL,
                  PRIMARY KEY (asset_id, kind)
+             );
+             CREATE TABLE IF NOT EXISTS analysis_jobs (
+                 job_key TEXT PRIMARY KEY,
+                 asset_id TEXT NOT NULL,
+                 kind TEXT NOT NULL,
+                 content_hash TEXT NOT NULL,
+                 options_hash TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 progress INTEGER NOT NULL DEFAULT 0,
+                 message TEXT,
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS analysis_jobs_asset ON analysis_jobs (asset_id, kind);
+             CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts5(
+                 asset_id UNINDEXED,
+                 text,
+                 words,
+                 tokenize = 'unicode61'
              );",
+        )?;
+        // Backfill transcript search for indexes created before FTS existed.
+        {
+            let mut stmt = conn.prepare(
+                "SELECT asset_id, payload FROM analyses
+                 WHERE kind = 'transcript'
+                   AND asset_id NOT IN (SELECT asset_id FROM transcript_fts)",
+            )?;
+            let rows: Vec<(String, String)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+            for (asset_id, payload) in rows {
+                upsert_transcript_fts(&conn, &asset_id, &payload)?;
+            }
+        }
+        // A running job cannot survive a process restart; make it resumable.
+        conn.execute(
+            "UPDATE analysis_jobs SET status = 'interrupted', updated_at = ?1
+             WHERE status = 'running'",
+            params![now_seconds()],
         )?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -138,6 +365,9 @@ impl Index {
              ON CONFLICT(asset_id, kind) DO UPDATE SET payload = excluded.payload",
             params![asset_id, kind, text],
         )?;
+        if kind == "transcript" {
+            upsert_transcript_fts(&conn, asset_id, &text)?;
+        }
         Ok(())
     }
 
@@ -162,7 +392,230 @@ impl Index {
             "DELETE FROM analyses WHERE asset_id = ?1 AND kind = ?2",
             params![asset_id, kind],
         )?;
+        if kind == "transcript" {
+            conn.execute(
+                "DELETE FROM transcript_fts WHERE asset_id = ?1",
+                params![asset_id],
+            )?;
+        }
         Ok(removed > 0)
+    }
+
+    /// Full-text search across stored transcripts. Query terms are matched as
+    /// a prefix query and results are ranked by BM25.
+    pub fn search_transcripts(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<TranscriptSearchHit>, IndexError> {
+        let terms: Vec<String> = query
+            .split_whitespace()
+            .map(|term| {
+                term.chars()
+                    .filter(|c| c.is_alphanumeric() || *c == '_')
+                    .collect::<String>()
+            })
+            .filter(|term| !term.is_empty())
+            .take(8)
+            .collect();
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let match_query = terms
+            .iter()
+            .map(|term| format!("\"{}\"*", term.replace('"', "")))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT asset_id, snippet(transcript_fts, 1, '[', ']', '…', 12)
+             FROM transcript_fts
+             WHERE transcript_fts MATCH ?1
+             ORDER BY bm25(transcript_fts)
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![match_query, limit as i64], |row| {
+            Ok(TranscriptSearchHit {
+                asset_id: row.get(0)?,
+                snippet: row.get(1)?,
+            })
+        })?;
+        let mut hits = Vec::new();
+        for hit in rows {
+            hits.push(hit?);
+        }
+        Ok(hits)
+    }
+
+    /// Enqueue (or re-queue) a content-hash keyed analysis job.
+    ///
+    /// A job that already finished with the same key stays `done` so repeat
+    /// requests are idempotent. Failed, cancelled, and interrupted jobs are
+    /// put back in the queue.
+    pub fn enqueue_job(
+        &self,
+        asset_id: &str,
+        kind: &str,
+        content_hash: &str,
+        options_hash: &str,
+    ) -> Result<AnalysisJob, IndexError> {
+        let key = job_key(content_hash, kind, options_hash);
+        let now = now_seconds();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO analysis_jobs
+                 (job_key, asset_id, kind, content_hash, options_hash, status, progress, message, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'queued', 0, NULL, ?6, ?6)
+             ON CONFLICT(job_key) DO UPDATE SET
+                 asset_id = excluded.asset_id,
+                 status = CASE WHEN analysis_jobs.status = 'done' THEN 'done' ELSE 'queued' END,
+                 message = CASE WHEN analysis_jobs.status = 'done' THEN analysis_jobs.message ELSE NULL END,
+                 progress = CASE WHEN analysis_jobs.status = 'done' THEN analysis_jobs.progress ELSE 0 END,
+                 updated_at = excluded.updated_at",
+            params![key, asset_id, kind, content_hash, options_hash, now],
+        )?;
+        drop(conn);
+        self.get_job(&key)?
+            .ok_or_else(|| IndexError::InvalidPayload {
+                kind: kind.to_owned(),
+                message: "job was not stored".into(),
+            })
+    }
+
+    /// Read one job by key.
+    pub fn get_job(&self, job_key: &str) -> Result<Option<AnalysisJob>, IndexError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT job_key, asset_id, kind, content_hash, options_hash, status, progress, message, created_at, updated_at
+             FROM analysis_jobs WHERE job_key = ?1",
+        )?;
+        let mut rows = stmt.query(params![job_key])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(row_to_job(row)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// List jobs, optionally filtered by asset id, newest first.
+    pub fn list_jobs(&self, asset_id: Option<&str>) -> Result<Vec<AnalysisJob>, IndexError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut jobs = Vec::new();
+        match asset_id {
+            Some(asset_id) => {
+                let mut stmt = conn.prepare(
+                    "SELECT job_key, asset_id, kind, content_hash, options_hash, status, progress, message, created_at, updated_at
+                     FROM analysis_jobs WHERE asset_id = ?1 ORDER BY created_at DESC, job_key",
+                )?;
+                let rows = stmt.query_map(params![asset_id], row_to_job)?;
+                for job in rows {
+                    jobs.push(job?);
+                }
+            }
+            None => {
+                let mut stmt = conn.prepare(
+                    "SELECT job_key, asset_id, kind, content_hash, options_hash, status, progress, message, created_at, updated_at
+                     FROM analysis_jobs ORDER BY created_at DESC, job_key",
+                )?;
+                let rows = stmt.query_map([], row_to_job)?;
+                for job in rows {
+                    jobs.push(job?);
+                }
+            }
+        }
+        Ok(jobs)
+    }
+
+    /// Jobs that can be picked up after a restart: queued, interrupted, or
+    /// left over as running.
+    pub fn resumable_jobs(&self) -> Result<Vec<AnalysisJob>, IndexError> {
+        let jobs = self.list_jobs(None)?;
+        Ok(jobs
+            .into_iter()
+            .filter(|job| job.status.claimable() || job.status == JobStatus::Running)
+            .collect())
+    }
+
+    /// Claim a queued/interrupted job. Returns true when the caller owns it.
+    pub fn claim_job(&self, job_key: &str) -> Result<bool, IndexError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = conn.execute(
+            "UPDATE analysis_jobs SET status = 'running', updated_at = ?1
+             WHERE job_key = ?2 AND status IN ('queued', 'interrupted', 'running')",
+            params![now_seconds(), job_key],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Record progress in the range 0..=100 for a running job.
+    pub fn update_job_progress(&self, job_key: &str, progress: i32) -> Result<bool, IndexError> {
+        let progress = progress.clamp(0, 100);
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = conn.execute(
+            "UPDATE analysis_jobs SET progress = ?1, updated_at = ?2 WHERE job_key = ?3",
+            params![progress, now_seconds(), job_key],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Mark a job finished and store its result summary.
+    pub fn complete_job(&self, job_key: &str, message: &str) -> Result<bool, IndexError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = conn.execute(
+            "UPDATE analysis_jobs
+             SET status = 'done', progress = 100, message = ?1, updated_at = ?2
+             WHERE job_key = ?3",
+            params![message, now_seconds(), job_key],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Mark a job failed with an error message.
+    pub fn fail_job(&self, job_key: &str, message: &str) -> Result<bool, IndexError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = conn.execute(
+            "UPDATE analysis_jobs
+             SET status = 'failed', message = ?1, updated_at = ?2
+             WHERE job_key = ?3",
+            params![message, now_seconds(), job_key],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Cancel a queued, running, or interrupted job.
+    pub fn cancel_job(&self, job_key: &str) -> Result<bool, IndexError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = conn.execute(
+            "UPDATE analysis_jobs
+             SET status = 'cancelled', message = 'cancelled', updated_at = ?1
+             WHERE job_key = ?2 AND status IN ('queued', 'running', 'interrupted') AND status != 'done'",
+            params![now_seconds(), job_key],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Force a job back to `queued` (used when re-running a done job).
+    pub fn restart_job(&self, job_key: &str) -> Result<bool, IndexError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = conn.execute(
+            "UPDATE analysis_jobs
+             SET status = 'queued', progress = 0, message = NULL, updated_at = ?1
+             WHERE job_key = ?2",
+            params![now_seconds(), job_key],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Put a cancelled, failed, or interrupted job back in the queue.
+    pub fn resume_job(&self, job_key: &str) -> Result<bool, IndexError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = conn.execute(
+            "UPDATE analysis_jobs
+             SET status = 'queued', progress = 0, message = NULL, updated_at = ?1
+             WHERE job_key = ?2 AND status IN ('cancelled', 'failed', 'interrupted')",
+            params![now_seconds(), job_key],
+        )?;
+        Ok(changed > 0)
     }
 
     /// List the stored analysis kinds for an asset in stable order.
@@ -197,6 +650,7 @@ impl Index {
             AnalysisData::Scenes(value) => ("scenes", serde_json::to_value(value)?),
             AnalysisData::Beats(value) => ("beats", serde_json::to_value(value)?),
             AnalysisData::Silence(value) => ("silence", serde_json::to_value(value)?),
+            AnalysisData::Subjects(value) => ("subjects", serde_json::to_value(value)?),
         };
         self.put(asset_id, kind, &payload)
     }
@@ -236,6 +690,12 @@ pub fn parse_typed(kind: &str, payload: Value) -> Result<AnalysisData, IndexErro
             })?,
         )),
         "silence" => Ok(AnalysisData::Silence(
+            serde_json::from_value(payload).map_err(|err| IndexError::InvalidPayload {
+                kind: kind.to_owned(),
+                message: err.to_string(),
+            })?,
+        )),
+        "subjects" => Ok(AnalysisData::Subjects(
             serde_json::from_value(payload).map_err(|err| IndexError::InvalidPayload {
                 kind: kind.to_owned(),
                 message: err.to_string(),
@@ -497,9 +957,21 @@ pub fn analyze_kind(
             }
             Ok(AnalysisData::Silence(Silence { ranges: Vec::new() }))
         }
+        "subjects" => {
+            if let Some(value) = payload {
+                let hints = value.get("hints").cloned().unwrap_or_else(|| value.clone());
+                let subjects: Subjects = serde_json::from_value(json!({ "hints": hints }))
+                    .map_err(|err| IndexError::InvalidPayload {
+                        kind: kind.to_owned(),
+                        message: err.to_string(),
+                    })?;
+                return Ok(AnalysisData::Subjects(subjects));
+            }
+            Ok(AnalysisData::Subjects(Subjects::default()))
+        }
         other => Err(IndexError::InvalidPayload {
             kind: other.to_owned(),
-            message: "kind must be one of transcript, scenes, beats, silence".into(),
+            message: "kind must be one of transcript, scenes, beats, silence, subjects".into(),
         }),
     }
 }
@@ -550,6 +1022,18 @@ pub fn analysis_schemas() -> Value {
                 "end_ticks": {"type": "integer"}
             }}}},
             "required": ["ranges"]
+        },
+        "subjects": {
+            "type": "object",
+            "properties": {"hints": {"type": "array", "items": {"type": "object", "properties": {
+                "label": {"type": "string"},
+                "start_ticks": {"type": "integer"},
+                "end_ticks": {"type": "integer"},
+                "focus_x": {"type": "number"},
+                "focus_y": {"type": "number"},
+                "asset_id": {"type": ["string", "null"]}
+            }}}},
+            "required": ["hints"]
         }
     })
 }
@@ -666,5 +1150,156 @@ mod tests {
         assert_eq!(silence.ranges.len(), 1);
         assert!(analyze_kind("unknown", secs(4), None).is_err());
         assert!(analysis_schemas().get("transcript").is_some());
+        assert!(analysis_schemas().get("subjects").is_some());
+    }
+
+    #[test]
+    fn fts_search_finds_transcripts_and_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let index = Index::open(&path).unwrap();
+            let first = transcript_from_text(
+                "the quick brown fox jumps over the lazy dog",
+                Tick::ZERO,
+                secs(5),
+            );
+            let second =
+                transcript_from_text("a slow blue heron stands in the river", Tick::ZERO, secs(5));
+            index
+                .put_typed("asset-1", &AnalysisData::Transcript(first))
+                .unwrap();
+            index
+                .put_typed("asset-2", &AnalysisData::Transcript(second))
+                .unwrap();
+            let hits = index.search_transcripts("brown fox", 10).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].asset_id, "asset-1");
+            assert!(hits[0].snippet.contains("brown"));
+            assert!(index.search_transcripts("", 10).unwrap().is_empty());
+            assert!(index
+                .search_transcripts("zzzznomatch", 10)
+                .unwrap()
+                .is_empty());
+        }
+        let index = Index::open(&path).unwrap();
+        let hits = index.search_transcripts("heron", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].asset_id, "asset-2");
+        assert!(index.delete("asset-2", "transcript").unwrap());
+        assert!(index.search_transcripts("heron", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn jobs_are_content_hash_keyed_resumable_and_cancellable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        let hash = content_hash(b"rush clip bytes");
+        let key = {
+            let index = Index::open(&path).unwrap();
+            let job = index
+                .enqueue_job("asset-1", "transcript", &hash, "options-a")
+                .unwrap();
+            assert_eq!(job.status, JobStatus::Queued);
+            assert_eq!(job.job_key, job_key(&hash, "transcript", "options-a"));
+            assert!(index.claim_job(&job.job_key).unwrap());
+            assert_eq!(
+                index.get_job(&job.job_key).unwrap().unwrap().status,
+                JobStatus::Running
+            );
+            assert!(index.update_job_progress(&job.job_key, 40).unwrap());
+            job.job_key
+        };
+        // Reopen: a running job becomes interrupted and is resumable.
+        {
+            let index = Index::open(&path).unwrap();
+            let job = index.get_job(&key).unwrap().unwrap();
+            assert_eq!(job.status, JobStatus::Interrupted);
+            assert_eq!(job.progress, 40);
+            assert_eq!(index.resumable_jobs().unwrap().len(), 1);
+            assert!(index.resume_job(&key).unwrap());
+            assert!(index.claim_job(&key).unwrap());
+            assert!(index.cancel_job(&key).unwrap());
+            assert_eq!(
+                index.get_job(&key).unwrap().unwrap().status,
+                JobStatus::Cancelled
+            );
+            assert!(!index.cancel_job(&key).unwrap());
+            // Re-enqueue after cancel restarts from the queue.
+            let job = index
+                .enqueue_job("asset-1", "transcript", &hash, "options-a")
+                .unwrap();
+            assert_eq!(job.status, JobStatus::Queued);
+            assert!(index.claim_job(&key).unwrap());
+            assert!(index.fail_job(&key, "boom").unwrap());
+            assert_eq!(
+                index.get_job(&key).unwrap().unwrap().status,
+                JobStatus::Failed
+            );
+            // Different content hash or options hash is a different job.
+            let other = index
+                .enqueue_job("asset-1", "transcript", &hash, "options-b")
+                .unwrap();
+            assert_ne!(other.job_key, key);
+            let other_hash = index
+                .enqueue_job("asset-1", "transcript", "other-hash", "options-a")
+                .unwrap();
+            assert_ne!(other_hash.job_key, key);
+        }
+        // Completing a job is idempotent across re-enqueue and reopen.
+        {
+            let index = Index::open(&path).unwrap();
+            let job = index
+                .enqueue_job("asset-1", "transcript", &hash, "options-a")
+                .unwrap();
+            assert_eq!(job.status, JobStatus::Queued);
+            assert!(index.claim_job(&key).unwrap());
+            assert!(index.complete_job(&key, "ok").unwrap());
+            let again = index
+                .enqueue_job("asset-1", "transcript", &hash, "options-a")
+                .unwrap();
+            assert_eq!(again.status, JobStatus::Done);
+            assert_eq!(again.progress, 100);
+        }
+        let index = Index::open(&path).unwrap();
+        assert_eq!(
+            index.get_job(&key).unwrap().unwrap().status,
+            JobStatus::Done
+        );
+        assert_eq!(index.list_jobs(Some("asset-1")).unwrap().len(), 3);
+        assert!(index.list_jobs(Some("missing")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ten_minute_transcript_keeps_word_timings_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        let text = (0..1200)
+            .map(|index| format!("word{index}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let duration = secs(600);
+        let transcript = transcript_from_text(&text, Tick::ZERO, duration);
+        {
+            let index = Index::open(&path).unwrap();
+            index
+                .put_typed("long", &AnalysisData::Transcript(transcript.clone()))
+                .unwrap();
+            let hits = index.search_transcripts("word1199", 5).unwrap();
+            assert_eq!(hits.len(), 1);
+        }
+        let index = Index::open(&path).unwrap();
+        let Some(AnalysisData::Transcript(loaded)) = index.get_typed("long", "transcript").unwrap()
+        else {
+            panic!("transcript missing after reopen");
+        };
+        assert_eq!(loaded.words.len(), 1200);
+        assert_eq!(loaded.words[0].start_ticks, 0);
+        assert_eq!(loaded.words[1199].end_ticks, duration.get());
+        assert!(loaded
+            .words
+            .windows(2)
+            .all(|pair| pair[0].end_ticks == pair[1].start_ticks));
+        assert_eq!(loaded, transcript);
     }
 }

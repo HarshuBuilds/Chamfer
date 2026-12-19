@@ -1,3 +1,4 @@
+use chamfer_audio::loudness::{measure, normalize};
 use chamfer_audio::{
     apply_clip_effects, apply_track_effects, decode_wav, encode_wav_f32, limiter, mix_sequence,
     mix_with_decoder, peak_dbfs, read_wav, rms_dbfs, ticks_to_samples, write_wav_f32, AudioBuffer,
@@ -556,4 +557,86 @@ fn ffmpeg_mix_matches_reference_levels() {
         end: Tick::from_seconds(1).unwrap(),
     };
     let _ = SequenceId::new("unused");
+}
+
+#[test]
+fn sidechain_ducking_lowers_music_while_dialogue_is_active() {
+    let mut project = Project::new("duck");
+    add_asset(&mut project, "voice", "voice.wav");
+    add_asset(&mut project, "music", "music.wav");
+    add_clip(&mut project, "A1", "voice", "voice", 0, 1);
+    project.sequence_mut().expect("seq").tracks.push(Track::new(
+        TrackId::new("A2"),
+        "A2",
+        TrackKind::Audio,
+    ));
+    add_clip(&mut project, "A2", "music", "music", 0, 2);
+    track_effect(
+        &mut project,
+        "A2",
+        "audio.duck",
+        json!({"duck_db": -12.0, "threshold_db": -30.0, "attack_ms": 10.0, "release_ms": 50.0}),
+    );
+    let decode = |asset: &Asset, clip: &Clip| {
+        let value = if asset.id == AssetId::new("voice") {
+            0.5
+        } else {
+            0.25
+        };
+        let frames = ticks_to_samples(clip.duration.0);
+        Ok(AudioBuffer {
+            sample_rate: SAMPLE_RATE,
+            channels: MIX_CHANNELS,
+            samples: vec![value; frames * 2],
+        })
+    };
+    let sequence = project.sequence().expect("seq").clone();
+    let mix = mix_with_decoder(&project, &sequence, decode).expect("mix");
+    let music = mix
+        .buses
+        .iter()
+        .find(|bus| bus.track_id == TrackId::new("A2"))
+        .expect("music bus");
+    let ducked = 0.25 * 10f32.powf(-12.0 / 20.0);
+    // 0.5 s: attack has settled, music is ducked by 12 dB while voice is present.
+    let mid = 24_000 * 2;
+    assert!(
+        (music.buffer.samples[mid] - ducked).abs() < 0.005,
+        "ducked music {} vs {ducked}",
+        music.buffer.samples[mid]
+    );
+    // 1.5 s: voice has ended, release returns the music to full level.
+    let late = 72_000 * 2;
+    assert!(
+        (music.buffer.samples[late] - 0.25).abs() < 0.005,
+        "released music {} vs 0.25",
+        music.buffer.samples[late]
+    );
+    // Without the effect the music bus stays at full level.
+    let mut dry = project.clone();
+    dry.find_track_mut("A2").expect("A2").effects.clear();
+    let sequence = dry.sequence().expect("seq").clone();
+    let mix = mix_with_decoder(&dry, &sequence, decode).expect("dry mix");
+    assert!((mix.buses[1].buffer.samples[mid] - 0.25).abs() < 1e-6);
+
+    // Loudness normalization hits a target and limits gain at the true-peak ceiling.
+    let mut tone = sine_wave(440.0, 1.0, 0.2);
+    let before = measure(&tone.samples, tone.channels, tone.sample_rate);
+    let normalized = normalize(
+        &mut tone.samples,
+        tone.channels,
+        tone.sample_rate,
+        -20.0,
+        -1.0,
+    );
+    assert!(!normalized.limited_by_true_peak);
+    assert!((normalized.input_lufs - before.integrated_lufs).abs() < 1e-4);
+    assert!((normalized.output_lufs + 20.0).abs() < 0.2);
+    assert!(normalized.output_true_peak_db <= -1.0 + 1e-3);
+
+    let mut hot = sine_wave(440.0, 1.0, 0.8);
+    let limited = normalize(&mut hot.samples, hot.channels, hot.sample_rate, -5.0, -6.0);
+    assert!(limited.limited_by_true_peak);
+    assert!(limited.output_true_peak_db <= -6.0 + 0.05);
+    assert!(limited.output_lufs < -5.0);
 }

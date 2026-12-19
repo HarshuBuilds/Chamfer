@@ -35,7 +35,13 @@ pub const TOOL_NAMES: &[&str] = &[
     "undo",
     "media_import",
     "analysis_start",
+    "analysis_status",
+    "analysis_cancel",
+    "captions_export",
+    "captions_import",
+    "loudness_get",
     "render_start",
+    "render_variants",
     "job_status",
     "job_cancel",
     "recipe_run",
@@ -226,20 +232,73 @@ pub fn tool_descriptors() -> Vec<Value> {
     );
     push(
         "analysis_start",
-        "Run deterministic analysis (transcript, scenes, beats, silence) and store it in the index.",
+        "Run analysis (whisper transcript, VAD silence, scene cuts with thumbnails, beat grid, subjects) with content-hash keyed jobs and store it in the index.",
         json!({
             "type": "object",
             "properties": {
                 "asset_id": {"type": "string"},
                 "kinds": {"type": "array", "items": {"type": "string"}},
                 "payload": {"type": ["object", "string"]},
-                "text": {"type": "string"}
+                "text": {"type": "string"},
+                "engine": {"type": "string"},
+                "model_path": {"type": "string"},
+                "queue_only": {"type": "boolean"},
+                "refresh": {"type": "boolean"}
             }
         }),
     );
     push(
+        "analysis_status",
+        "Get one analysis job by job_key or list analysis jobs (resumable jobs included).",
+        json!({
+            "type": "object",
+            "properties": {
+                "job_key": {"type": "string"},
+                "asset_id": {"type": "string"}
+            }
+        }),
+    );
+    push(
+        "analysis_cancel",
+        "Cancel a queued or interrupted analysis job.",
+        json!({
+            "type": "object",
+            "properties": {"job_key": {"type": "string"}},
+            "required": ["job_key"]
+        }),
+    );
+    push(
+        "captions_export",
+        "Export timeline captions as SRT or WebVTT with reading-speed warnings.",
+        json!({
+            "type": "object",
+            "properties": {
+                "format": {"type": "string", "enum": ["srt", "vtt"]},
+                "output": {"type": "string"}
+            }
+        }),
+    );
+    push(
+        "captions_import",
+        "Import SRT/VTT captions into the timeline as an undoable batch with style presets.",
+        json!({"type": "object", "properties": {
+            "content": {"type": "string"},
+            "path": {"type": "string"},
+            "replace": {"type": "boolean"},
+            "style": {"type": ["string", "object"]}
+        }}),
+    );
+    push(
+        "loudness_get",
+        "Measure EBU R128 integrated loudness (LUFS), true peak, and per-bus levels for the current mix.",
+        json!({"type": "object", "properties": {
+            "target_lufs": {"type": "number"},
+            "true_peak_db": {"type": "number"}
+        }}),
+    );
+    push(
         "render_start",
-        "Start a durable MP4 render job and return its job id.",
+        "Start a durable MP4 render job and return its job id (optional EBU R128 target_lufs/true_peak_db).",
         json!({
             "type": "object",
             "properties": {
@@ -248,9 +307,31 @@ pub fn tool_descriptors() -> Vec<Value> {
                 "start_ticks": {"type": ["integer", "string"]},
                 "end_ticks": {"type": ["integer", "string"]},
                 "chunk_frames": {"type": "integer"},
-                "preset": {"type": "string"}
+                "preset": {"type": "string"},
+                "target_lufs": {"type": "number"},
+                "true_peak_db": {"type": "number"}
             },
             "required": ["output"]
+        }),
+    );
+    push(
+        "render_variants",
+        "Queue one action for 16:9, 9:16, 1:1 and 4:5 exports with cover reframing and platform presets.",
+        json!({
+            "type": "object",
+            "properties": {
+                "output_dir": {"type": "string"},
+                "basename": {"type": "string"},
+                "presets": {"type": "array"},
+                "scale": {"type": "number"},
+                "focus_x": {"type": "number"},
+                "focus_y": {"type": "number"},
+                "crf": {"type": "integer"},
+                "preset": {"type": "string"},
+                "target_lufs": {"type": "number"},
+                "true_peak_db": {"type": "number"}
+            },
+            "required": ["output_dir"]
         }),
     );
     push(
@@ -272,7 +353,7 @@ pub fn tool_descriptors() -> Vec<Value> {
     );
     push(
         "recipe_run",
-        "Run a built-in skill recipe through the op bus (rough-cut, silence-cut, caption, vertical-reframe, beat-sync, music-duck, qc-deliver).",
+        "Run a built-in skill recipe through the op bus (rough-cut, silence-cut, caption, vertical-reframe, beat-sync, music-duck, qc-deliver, filler-cut, shortform).",
         json!({
             "type": "object",
             "properties": {
@@ -433,8 +514,10 @@ fn recipe_description(name: &str) -> &'static str {
         "caption" => "Turn stored transcript analysis into styled captions",
         "vertical-reframe" => "Scale video clips to fill the vertical sequence",
         "beat-sync" => "Split video clips on a beat grid",
-        "music-duck" => "Duck the music clip with gain and fades",
+        "music-duck" => "Duck the music clip with sidechain ducking and fades",
         "qc-deliver" => "Run QC and optionally queue the export job",
+        "filler-cut" => "Remove filler words from a clip into an undoable batch",
+        "shortform" => "Assemble a captioned vertical short from rushes, brief, and music, then export variants",
         _ => "Chamfer recipe",
     }
 }

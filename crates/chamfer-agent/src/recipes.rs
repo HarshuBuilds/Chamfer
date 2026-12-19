@@ -7,10 +7,11 @@ use crate::util::{
     all_clip_ids, allocate_clip_id, allocate_derived_id, next_numbered_id, parse_tick_value,
     resolve_asset, sequence_duration,
 };
-use chamfer_index::{analyze_kind, AnalysisData};
+use chamfer_index::detect::{filler_ranges_from_words, FILLER_WORDS};
+use chamfer_index::{analyze_kind, transcript_from_text, AnalysisData, Transcript};
 use chamfer_model::{
-    Asset, AssetKind, Caption, CaptionId, Clip, ClipId, Effect, EffectId, Params, Project,
-    TrackKind,
+    Asset, AssetKind, Caption, CaptionId, Clip, ClipId, Effect, EffectId, Keyframe, KeyframeId,
+    Params, Project, Track, TrackKind,
 };
 use chamfer_ops::{Op, OverlapPolicy};
 use chamfer_time::{Tick, TimeRange};
@@ -27,6 +28,8 @@ pub const RECIPES: &[&str] = &[
     "beat-sync",
     "music-duck",
     "qc-deliver",
+    "filler-cut",
+    "shortform",
 ];
 
 /// One atomic batch of ops produced by a recipe.
@@ -65,10 +68,12 @@ pub fn plan_recipe(
         "rough-cut" => plan_rough_cut(&project, options),
         "silence-cut" => plan_silence_cut(session, &project, options),
         "caption" => plan_caption(session, &project, options),
-        "vertical-reframe" => plan_vertical_reframe(&project, options),
+        "vertical-reframe" => plan_vertical_reframe(session, &project, options),
         "beat-sync" => plan_beat_sync(session, &project, options),
         "music-duck" => plan_music_duck(&project, options),
         "qc-deliver" => plan_qc_deliver(options),
+        "filler-cut" => plan_filler_cut(session, &project, options),
+        "shortform" => plan_shortform(session, &project, options),
         other => Err(ToolError::with_details(
             "unknown_recipe",
             format!("unknown recipe '{other}'"),
@@ -572,7 +577,51 @@ fn plan_caption(
     })
 }
 
+/// Cover scale and clamped focus translation for a source frame in a target
+/// canvas. Focus values are clamped so the frame always covers the canvas
+/// (no black edges) and translate values are in output canvas pixels.
+#[must_use]
+pub fn cover_transform(
+    src_w: f64,
+    src_h: f64,
+    target_w: f64,
+    target_h: f64,
+    focus_x: f64,
+    focus_y: f64,
+    explicit_scale: Option<f64>,
+) -> (f64, f64, f64) {
+    let cover = (target_w / src_w).max(target_h / src_h);
+    let scale = explicit_scale.unwrap_or(cover).max(0.0001);
+    let scaled_w = src_w * scale;
+    let scaled_h = src_h * scale;
+    let visible_x = (target_w / scaled_w).clamp(0.0, 1.0);
+    let visible_y = (target_h / scaled_h).clamp(0.0, 1.0);
+    let clamp_focus = |focus: f64, visible: f64| -> f64 {
+        let half = visible * 0.5;
+        focus.clamp(0.5 - half, 0.5 + half)
+    };
+    let fx = clamp_focus(focus_x.clamp(0.0, 1.0), visible_x);
+    let fy = clamp_focus(focus_y.clamp(0.0, 1.0), visible_y);
+    let translate_x = (0.5 - fx) * scaled_w;
+    let translate_y = (0.5 - fy) * scaled_h;
+    (scale, translate_x, translate_y)
+}
+
+fn src_dimensions(project: &Project, clip: &Clip) -> (f64, f64) {
+    clip.asset_id
+        .as_ref()
+        .and_then(|id| project.asset(id))
+        .and_then(|asset| match (asset.width, asset.height) {
+            (Some(width), Some(height)) if width > 0 && height > 0 => {
+                Some((f64::from(width), f64::from(height)))
+            }
+            _ => None,
+        })
+        .unwrap_or((1920.0, 1080.0))
+}
+
 fn plan_vertical_reframe(
+    session: &Arc<ProjectSession>,
     project: &Project,
     options: &Map<String, Value>,
 ) -> Result<RecipePlan, ToolError> {
@@ -581,43 +630,41 @@ fn plan_vertical_reframe(
         .ok_or_else(|| ToolError::invalid("project has no sequence"))?;
     let target_w = f64::from(sequence.resolution.width.max(1));
     let target_h = f64::from(sequence.resolution.height.max(1));
-    let focus_x = opt_f64(options, "focus_x", 0.5).clamp(0.0, 1.0);
-    let focus_y = opt_f64(options, "focus_y", 0.5).clamp(0.0, 1.0);
+    let base_focus_x = opt_f64(options, "focus_x", 0.5);
+    let base_focus_y = opt_f64(options, "focus_y", 0.5);
     let explicit_scale = options
         .get("scale")
         .and_then(Value::as_f64)
         .filter(|value| value.is_finite() && *value > 0.0);
+    let option_keyframes = options
+        .get("keyframes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let option_subjects = options
+        .get("subjects")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let mut ops = Vec::new();
     let mut clip_count = 0usize;
+    let mut keyframe_count = 0usize;
     for track in sequence
         .tracks
         .iter()
         .filter(|track| track.kind == TrackKind::Video)
     {
         for clip in &track.clips {
-            let (src_w, src_h) = clip
-                .asset_id
-                .as_ref()
-                .and_then(|id| project.asset(id))
-                .and_then(|asset| match (asset.width, asset.height) {
-                    (Some(width), Some(height)) if width > 0 && height > 0 => {
-                        Some((f64::from(width), f64::from(height)))
-                    }
-                    _ => None,
-                })
-                .unwrap_or((1920.0, 1080.0));
-            let cover = (target_w / src_w).max(target_h / src_h);
-            let scale = explicit_scale.unwrap_or(cover);
-            let translate_x = if (focus_x - 0.5).abs() > f64::EPSILON {
-                (0.5 - focus_x) * (scale - 1.0).max(0.0)
-            } else {
-                0.0
-            };
-            let translate_y = if (focus_y - 0.5).abs() > f64::EPSILON {
-                (0.5 - focus_y) * (scale - 1.0).max(0.0)
-            } else {
-                0.0
-            };
+            let (src_w, src_h) = src_dimensions(project, clip);
+            let (scale, translate_x, translate_y) = cover_transform(
+                src_w,
+                src_h,
+                target_w,
+                target_h,
+                base_focus_x,
+                base_focus_y,
+                explicit_scale,
+            );
             let effect_id = next_numbered_id(
                 clip.effects.iter().map(|effect| effect.id.to_string()),
                 "fx-",
@@ -636,6 +683,92 @@ fn plan_vertical_reframe(
                 effect,
             });
             clip_count += 1;
+
+            // Manual keyframes or stored subject hints drive translate_x/y.
+            let mut hints: Vec<(i64, f64, f64)> = Vec::new();
+            for keyframe in &option_keyframes {
+                let time = keyframe
+                    .get("time_ticks")
+                    .and_then(Value::as_i64)
+                    .or_else(|| {
+                        keyframe
+                            .get("time")
+                            .and_then(|value| {
+                                parse_tick_value(value, crate::util::frame_rate(project)).ok()
+                            })
+                            .map(|tick| tick.get())
+                    })
+                    .unwrap_or(0);
+                let focus_x = keyframe
+                    .get("focus_x")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(base_focus_x);
+                let focus_y = keyframe
+                    .get("focus_y")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(base_focus_y);
+                hints.push((time.clamp(0, clip.duration.get()), focus_x, focus_y));
+            }
+            if hints.is_empty() {
+                let mut stored = option_subjects.clone();
+                if stored.is_empty() {
+                    if let Some(asset_id) = &clip.asset_id {
+                        let index = session.index.lock().unwrap_or_else(|err| err.into_inner());
+                        if let Ok(Some(AnalysisData::Subjects(subjects))) =
+                            index.get_typed(asset_id.as_str(), "subjects")
+                        {
+                            if let Ok(values) = serde_json::to_value(subjects.hints) {
+                                if let Some(array) = values.as_array() {
+                                    stored = array.clone();
+                                }
+                            }
+                        }
+                    }
+                }
+                for hint in overhead_subject_hints(&stored, clip) {
+                    hints.push(hint);
+                }
+            }
+            hints.sort_by_key(|(time, _, _)| *time);
+            let mut used_kf: BTreeSet<String> = clip
+                .keyframes
+                .iter()
+                .map(|keyframe| keyframe.id.to_string())
+                .collect();
+            for (time, focus_x, focus_y) in hints {
+                let (_, tx, ty) = cover_transform(
+                    src_w,
+                    src_h,
+                    target_w,
+                    target_h,
+                    focus_x,
+                    focus_y,
+                    explicit_scale,
+                );
+                for (property, value) in
+                    [("transform.translate_x", tx), ("transform.translate_y", ty)]
+                {
+                    let mut index = used_kf.len() + 1;
+                    let id = loop {
+                        let candidate = format!("kf-{index}");
+                        if used_kf.insert(candidate.clone()) {
+                            break candidate;
+                        }
+                        index += 1;
+                    };
+                    ops.push(Op::AddKeyframe {
+                        track_id: track.id.clone(),
+                        clip_id: clip.id.clone(),
+                        keyframe: Keyframe::new(
+                            KeyframeId::new(id),
+                            property,
+                            Tick(time),
+                            round4(value),
+                        ),
+                    });
+                    keyframe_count += 1;
+                }
+            }
         }
     }
     if clip_count == 0 {
@@ -653,12 +786,31 @@ fn plan_vertical_reframe(
         }],
         warnings: Vec::new(),
         summary: format!(
-            "added cover transform to {clip_count} clip(s) for {}x{} output",
+            "added cover transform to {clip_count} clip(s) for {}x{} output with {keyframe_count} crop keyframe(s)",
             target_w as u32, target_h as u32
         ),
         render_args: None,
         qc: false,
     })
+}
+
+fn overhead_subject_hints(hints: &[Value], clip: &Clip) -> Vec<(i64, f64, f64)> {
+    let clip_start = clip.source_start.get();
+    let clip_end = clip_start + clip.duration.get();
+    let mut out = Vec::new();
+    for hint in hints {
+        let start = hint.get("start_ticks").and_then(Value::as_i64).unwrap_or(0);
+        let end = hint.get("end_ticks").and_then(Value::as_i64).unwrap_or(0);
+        let focus_x = hint.get("focus_x").and_then(Value::as_f64).unwrap_or(0.5);
+        let focus_y = hint.get("focus_y").and_then(Value::as_f64).unwrap_or(0.5);
+        let overlaps = end == 0 || start == 0 || (start < clip_end && end > clip_start);
+        if !overlaps {
+            continue;
+        }
+        let relative = (start - clip_start).clamp(0, clip.duration.get());
+        out.push((relative, focus_x, focus_y));
+    }
+    out
 }
 
 fn round4(value: f64) -> f64 {
@@ -865,13 +1017,21 @@ fn plan_music_duck(
             }
         }
     }
+    let threshold_db = opt_f64(options, "threshold_db", -30.0);
+    let attack_ms = opt_f64(options, "attack_ms", 40.0);
+    let release_ms = opt_f64(options, "release_ms", 250.0);
     let gain_id = format!("fx-{}", next_fx + 1);
-    let mut gain = Effect::new(EffectId::new(gain_id), "audio.gain");
-    gain.params.insert("gain_db".into(), json!(duck_db));
+    let mut duck = Effect::new(EffectId::new(gain_id), "audio.duck");
+    duck.params.insert("duck_db".into(), json!(duck_db));
+    duck.params.insert("gain_db".into(), json!(duck_db));
+    duck.params
+        .insert("threshold_db".into(), json!(threshold_db));
+    duck.params.insert("attack_ms".into(), json!(attack_ms));
+    duck.params.insert("release_ms".into(), json!(release_ms));
     ops.push(Op::AddEffect {
         track_id: track_id.clone(),
         clip_id: clip.id.clone(),
-        effect: gain,
+        effect: duck,
     });
     if fade_ms > 0 {
         let fade_id = format!("fx-{}", next_fx + 2);
@@ -898,6 +1058,560 @@ fn plan_music_duck(
     })
 }
 
+fn plan_filler_cut(
+    session: &Arc<ProjectSession>,
+    project: &Project,
+    options: &Map<String, Value>,
+) -> Result<RecipePlan, ToolError> {
+    let sequence = project
+        .sequence()
+        .ok_or_else(|| ToolError::invalid("project has no sequence"))?;
+    let (track_id, clip) = if let Some(clip_id) = opt_str(options, "clip_id") {
+        let mut found = None;
+        for track in &sequence.tracks {
+            if let Some(clip) = track.clips.iter().find(|clip| clip.id.as_str() == clip_id) {
+                found = Some((track.id.clone(), clip.clone()));
+                break;
+            }
+        }
+        found.ok_or_else(|| ToolError::not_found(format!("clip '{clip_id}' not found")))?
+    } else {
+        let track = primary_track(project, TrackKind::Video)
+            .ok_or_else(|| ToolError::invalid("project has no video track"))?;
+        let clip = track
+            .clips
+            .first()
+            .cloned()
+            .ok_or_else(|| ToolError::invalid("filler-cut needs a clip on the video track"))?;
+        (track.id.clone(), clip)
+    };
+    let asset_id = clip
+        .asset_id
+        .clone()
+        .ok_or_else(|| ToolError::invalid("filler-cut target clip has no media asset"))?;
+    let asset = project
+        .asset(&asset_id)
+        .ok_or_else(|| ToolError::not_found(format!("asset '{asset_id}' not found")))?;
+    let duration = if asset.duration > Tick::ZERO {
+        asset.duration
+    } else {
+        Tick::from_seconds(10).map_err(|err| ToolError::internal(err.to_string()))?
+    };
+    let stored = {
+        let index = session.index.lock().unwrap_or_else(|err| err.into_inner());
+        index
+            .get_typed(asset_id.as_str(), "transcript")
+            .map_err(|err| ToolError::internal(format!("index error: {err}")))?
+    };
+    let transcript = match stored {
+        Some(AnalysisData::Transcript(transcript)) if !transcript.words.is_empty() => transcript,
+        _ => {
+            let text = opt_str(options, "text").or_else(|| opt_str(options, "transcript_text"));
+            let Some(text) = text else {
+                return Err(ToolError::with_details(
+                    "analysis_missing",
+                    format!("filler-cut needs a transcript for asset '{asset_id}'"),
+                    json!({"asset_id": asset_id, "kind": "transcript"}),
+                ));
+            };
+            let transcript = transcript_from_text(&text, Tick::ZERO, duration);
+            let index = session.index.lock().unwrap_or_else(|err| err.into_inner());
+            index
+                .put_typed(
+                    asset_id.as_str(),
+                    &AnalysisData::Transcript(transcript.clone()),
+                )
+                .map_err(|err| ToolError::internal(format!("cannot store transcript: {err}")))?;
+            transcript
+        }
+    };
+    let result = filler_ranges_from_words(&transcript.words, FILLER_WORDS, duration);
+    let source_start = clip.source_start.get();
+    let source_end = source_start + clip.duration.get();
+    let mut merged: Vec<(i64, i64)> = result
+        .ranges
+        .iter()
+        .filter_map(|range| {
+            let start = range.start_ticks.max(source_start) - source_start;
+            let end = range.end_ticks.min(source_end) - source_start;
+            (end > start).then_some((start, end))
+        })
+        .collect();
+    merged.sort_unstable();
+    let mut merged_ranges: Vec<(i64, i64)> = Vec::new();
+    for (start, end) in merged {
+        if let Some(last) = merged_ranges.last_mut() {
+            if start <= last.1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        merged_ranges.push((start, end));
+    }
+    if merged_ranges.is_empty() {
+        return Ok(RecipePlan {
+            recipe: "filler-cut".into(),
+            batches: Vec::new(),
+            warnings: vec![format!(
+                "no filler words found inside clip '{}'; nothing cut",
+                clip.id
+            )],
+            summary: "no-op: no filler words detected".into(),
+            render_args: None,
+            qc: false,
+        });
+    }
+    let duration_ticks = clip.duration.get();
+    let mut kept: Vec<(i64, i64)> = Vec::new();
+    let mut cursor = 0i64;
+    for (start, end) in &merged_ranges {
+        if *start > cursor {
+            kept.push((cursor, *start));
+        }
+        cursor = cursor.max(*end);
+    }
+    if cursor < duration_ticks {
+        kept.push((cursor, duration_ticks));
+    }
+    if kept.is_empty() {
+        return Err(ToolError::invalid(
+            "filler-cut would remove the entire clip; refusing to delete all media",
+        ));
+    }
+    let mut used = all_clip_ids(project);
+    let mut ops = Vec::new();
+    let (first_start, first_end) = kept[0];
+    ops.push(Op::TrimClip {
+        track_id: track_id.clone(),
+        clip_id: clip.id.clone(),
+        start: clip.start,
+        duration: Tick(first_end - first_start),
+        source_start: clip.source_start + Tick(first_start),
+    });
+    let mut timeline_cursor = clip.start + Tick(first_end - first_start);
+    for (start, end) in kept.iter().skip(1) {
+        let new_id = allocate_clip_id(&mut used);
+        let mut new_clip = clip.clone();
+        new_clip.id = ClipId::new(new_id);
+        new_clip.start = timeline_cursor;
+        new_clip.duration = Tick(end - start);
+        new_clip.source_start = clip.source_start + Tick(*start);
+        new_clip.keyframes.clear();
+        timeline_cursor += new_clip.duration;
+        ops.push(Op::AddClip {
+            track_id: track_id.clone(),
+            clip: new_clip,
+            overlap: OverlapPolicy::Reject,
+        });
+    }
+    let removed = (duration_ticks - kept.iter().map(|(s, e)| e - s).sum::<i64>()).max(0);
+    Ok(RecipePlan {
+        recipe: "filler-cut".into(),
+        batches: vec![RecipeBatch {
+            intent: format!(
+                "filler-cut: remove {} filler gap(s) from {}",
+                merged_ranges.len(),
+                clip.id
+            ),
+            ops,
+        }],
+        warnings: Vec::new(),
+        summary: format!(
+            "removed {} filler word gap(s) ({} ticks) from clip '{}'",
+            merged_ranges.len(),
+            removed,
+            clip.id
+        ),
+        render_args: None,
+        qc: false,
+    })
+}
+
+fn plan_shortform(
+    session: &Arc<ProjectSession>,
+    project: &Project,
+    options: &Map<String, Value>,
+) -> Result<RecipePlan, ToolError> {
+    let sequence = project
+        .sequence()
+        .ok_or_else(|| ToolError::invalid("project has no sequence"))?;
+    let video_asset = match opt_str(options, "video_asset_id")
+        .or_else(|| opt_str(options, "video_asset"))
+        .or_else(|| opt_str(options, "asset_id"))
+        .or_else(|| opt_str(options, "asset"))
+    {
+        Some(key) => resolve_asset(project, &key)
+            .ok_or_else(|| ToolError::not_found(format!("asset '{key}' not found")))?,
+        None => first_asset_of(project, AssetKind::Video)
+            .or_else(|| project.assets.first())
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    "shortform needs an imported video asset; call media_import first",
+                )
+            })?,
+    };
+    let requested = opt_tick(options, &["duration", "max_duration"], project)?
+        .unwrap_or(Tick::from_seconds(60).map_err(|err| ToolError::internal(err.to_string()))?);
+    let available = if video_asset.duration > Tick::ZERO {
+        video_asset.duration
+    } else {
+        requested
+    };
+    let duration = requested.min(available);
+    if duration <= Tick::ZERO {
+        return Err(ToolError::invalid("shortform duration must be positive"));
+    }
+    let source_start =
+        opt_tick(options, &["source_start", "source_start_ticks"], project)?.unwrap_or(Tick::ZERO);
+    let mut used = all_clip_ids(project);
+    let mut warnings = Vec::new();
+    let mut ops: Vec<Op> = Vec::new();
+    let video_track_id = sequence
+        .tracks
+        .iter()
+        .find(|track| track.kind == TrackKind::Video)
+        .ok_or_else(|| ToolError::invalid("project has no video track"))?
+        .id
+        .clone();
+    let existing_video = sequence
+        .tracks
+        .iter()
+        .find(|track| track.kind == TrackKind::Video)
+        .and_then(|track| track.clips.first().cloned());
+    let video_clip = if let Some(clip) = existing_video {
+        warnings.push(format!(
+            "video track already has clip '{}'; shortform kept it",
+            clip.id
+        ));
+        clip
+    } else {
+        let clip_id = allocate_clip_id(&mut used);
+        let mut clip = Clip::new(
+            ClipId::new(&clip_id),
+            video_asset.name.clone(),
+            Tick::ZERO,
+            duration,
+        );
+        clip.asset_id = Some(video_asset.id.clone());
+        clip.source_start = source_start;
+        ops.push(Op::AddClip {
+            track_id: video_track_id.clone(),
+            clip: clip.clone(),
+            overlap: OverlapPolicy::Reject,
+        });
+        clip
+    };
+    let audio_tracks: Vec<&Track> = sequence
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackKind::Audio)
+        .collect();
+
+    // Dialogue / voice bus from the video asset (first audio track).
+    let voice_asset_id = opt_str(options, "voice_asset_id")
+        .or_else(|| opt_str(options, "voice_asset"))
+        .and_then(|key| resolve_asset(project, &key).map(|asset| asset.id.clone()))
+        .unwrap_or_else(|| video_asset.id.clone());
+    let voice_asset = project
+        .asset(&voice_asset_id)
+        .ok_or_else(|| ToolError::not_found(format!("asset '{voice_asset_id}' not found")))?;
+    let voice_enabled = options
+        .get("voice")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if voice_enabled {
+        if let Some(track) = audio_tracks.first() {
+            if track.clips.is_empty() {
+                let voice_duration = if voice_asset.duration > Tick::ZERO {
+                    duration.min(voice_asset.duration - source_start)
+                } else {
+                    duration
+                };
+                if voice_duration > Tick::ZERO {
+                    let clip_id = allocate_clip_id(&mut used);
+                    let mut clip = Clip::new(
+                        ClipId::new(&clip_id),
+                        voice_asset.name.clone(),
+                        Tick::ZERO,
+                        voice_duration,
+                    );
+                    clip.asset_id = Some(voice_asset.id.clone());
+                    clip.source_start = source_start;
+                    ops.push(Op::AddClip {
+                        track_id: track.id.clone(),
+                        clip,
+                        overlap: OverlapPolicy::Reject,
+                    });
+                }
+            } else {
+                warnings.push(format!(
+                    "audio track '{}' already has clips; shortform kept voice bus unchanged",
+                    track.id
+                ));
+            }
+        }
+    }
+
+    // Music bus on a second audio track with sidechain ducking + fades.
+    let music_asset = match opt_str(options, "music_asset_id")
+        .or_else(|| opt_str(options, "music_asset"))
+        .or_else(|| opt_str(options, "audio_asset_id"))
+        .or_else(|| opt_str(options, "audio_asset"))
+    {
+        Some(key) => Some(
+            resolve_asset(project, &key)
+                .ok_or_else(|| ToolError::not_found(format!("asset '{key}' not found")))?,
+        ),
+        None => project
+            .assets
+            .iter()
+            .find(|asset| asset.kind == AssetKind::Audio)
+            .or_else(|| {
+                project
+                    .assets
+                    .iter()
+                    .find(|asset| asset.id != video_asset.id && asset.kind != AssetKind::Video)
+            }),
+    };
+    let mut music_clip_count = 0usize;
+    if let Some(music_asset) = music_asset {
+        let music_track_id = if let Some(second) = audio_tracks.get(1) {
+            second.id.clone()
+        } else {
+            let existing_ids: BTreeSet<String> = sequence
+                .tracks
+                .iter()
+                .map(|track| track.id.to_string())
+                .collect();
+            let mut number = 2u64;
+            let track_id = loop {
+                let candidate = format!("A{number}");
+                if !existing_ids.contains(&candidate) {
+                    break candidate;
+                }
+                number += 1;
+            };
+            ops.push(Op::AddTrack {
+                track: Track::new(
+                    chamfer_model::TrackId::new(track_id.clone()),
+                    track_id.clone(),
+                    TrackKind::Audio,
+                ),
+            });
+            chamfer_model::TrackId::new(track_id)
+        };
+        let track_has_clips = sequence
+            .tracks
+            .iter()
+            .find(|track| track.id == music_track_id)
+            .is_some_and(|track| !track.clips.is_empty());
+        if track_has_clips {
+            warnings.push(format!(
+                "music track '{music_track_id}' already has clips; shortform kept it"
+            ));
+        } else {
+            let music_duration = if music_asset.duration > Tick::ZERO {
+                duration.min(music_asset.duration)
+            } else {
+                duration
+            };
+            if music_duration > Tick::ZERO {
+                let clip_id = allocate_clip_id(&mut used);
+                let mut clip = Clip::new(
+                    ClipId::new(&clip_id),
+                    music_asset.name.clone(),
+                    Tick::ZERO,
+                    music_duration,
+                );
+                clip.asset_id = Some(music_asset.id.clone());
+                let duck_db = opt_f64(options, "duck_db", -12.0);
+                let fade_ms = opt_i64(options, "fade_ms", 300).clamp(0, 10_000);
+                let fade_seconds = fade_ms as f64 / 1000.0;
+                ops.push(Op::AddClip {
+                    track_id: music_track_id.clone(),
+                    clip: clip.clone(),
+                    overlap: OverlapPolicy::Reject,
+                });
+                let mut duck = Effect::new(EffectId::new("fx-1"), "audio.duck");
+                duck.params.insert("duck_db".into(), json!(duck_db));
+                duck.params.insert(
+                    "threshold_db".into(),
+                    json!(opt_f64(options, "threshold_db", -30.0)),
+                );
+                duck.params.insert(
+                    "attack_ms".into(),
+                    json!(opt_f64(options, "attack_ms", 40.0)),
+                );
+                duck.params.insert(
+                    "release_ms".into(),
+                    json!(opt_f64(options, "release_ms", 250.0)),
+                );
+                ops.push(Op::AddEffect {
+                    track_id: music_track_id.clone(),
+                    clip_id: clip.id.clone(),
+                    effect: duck,
+                });
+                if fade_seconds > 0.0 {
+                    let mut fades = Effect::new(EffectId::new("fx-2"), "audio.fades");
+                    fades.params.insert("fade_in".into(), json!(fade_seconds));
+                    fades.params.insert("fade_out".into(), json!(fade_seconds));
+                    ops.push(Op::AddEffect {
+                        track_id: music_track_id,
+                        clip_id: clip.id.clone(),
+                        effect: fades,
+                    });
+                }
+                music_clip_count += 1;
+            }
+        }
+    }
+
+    // Vertical reframe on the video clip.
+    let vertical = options
+        .get("vertical")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if vertical {
+        let target_w = f64::from(sequence.resolution.width.max(1));
+        let target_h = f64::from(sequence.resolution.height.max(1));
+        let (src_w, src_h) = src_dimensions(project, &video_clip);
+        let (scale, tx, ty) = cover_transform(
+            src_w,
+            src_h,
+            target_w,
+            target_h,
+            opt_f64(options, "focus_x", 0.5),
+            opt_f64(options, "focus_y", 0.5),
+            None,
+        );
+        let effect_id = next_numbered_id(
+            video_clip
+                .effects
+                .iter()
+                .map(|effect| effect.id.to_string()),
+            "fx-",
+        );
+        let mut transform = Effect::new(EffectId::new(effect_id), "transform");
+        transform
+            .params
+            .insert("scale".into(), json!(round4(scale)));
+        transform
+            .params
+            .insert("translate_x".into(), json!(round4(tx)));
+        transform
+            .params
+            .insert("translate_y".into(), json!(round4(ty)));
+        ops.push(Op::AddEffect {
+            track_id: video_track_id.clone(),
+            clip_id: video_clip.id.clone(),
+            effect: transform,
+        });
+    }
+
+    // Captions from the stored transcript, text hint, or brief.
+    let captions_enabled = options
+        .get("captions")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let mut caption_count = 0usize;
+    if captions_enabled && project.captions.is_empty() {
+        let stored = {
+            let index = session.index.lock().unwrap_or_else(|err| err.into_inner());
+            index
+                .get_typed(video_asset.id.as_str(), "transcript")
+                .map_err(|err| ToolError::internal(format!("index error: {err}")))?
+        };
+        let transcript: Option<Transcript> = match stored {
+            Some(AnalysisData::Transcript(transcript)) if !transcript.words.is_empty() => {
+                Some(transcript)
+            }
+            _ => opt_str(options, "text")
+                .or_else(|| opt_str(options, "transcript_text"))
+                .or_else(|| opt_str(options, "brief"))
+                .map(|text| transcript_from_text(&text, Tick::ZERO, duration)),
+        };
+        match transcript {
+            Some(transcript) if !transcript.words.is_empty() => {
+                let words_per_caption = opt_i64(options, "words_per_caption", 5).clamp(1, 12) as usize;
+                let style = parse_style(options);
+                let mut used_caption_ids: BTreeSet<String> = project
+                    .captions
+                    .iter()
+                    .map(|caption| caption.id.to_string())
+                    .collect();
+                for chunk in transcript.words.chunks(words_per_caption) {
+                    let start = chunk[0].start_ticks;
+                    let mut end = chunk[chunk.len() - 1].end_ticks;
+                    if end <= start {
+                        end = start + 1;
+                    }
+                    let mut index = used_caption_ids.len() + 1;
+                    let caption_id = loop {
+                        let candidate = format!("cap-{index}");
+                        if used_caption_ids.insert(candidate.clone()) {
+                            break candidate;
+                        }
+                        index += 1;
+                    };
+                    let mut caption = Caption::new(
+                        CaptionId::new(caption_id),
+                        chunk
+                            .iter()
+                            .map(|word| word.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        TimeRange::new(Tick(start), Tick(end))
+                            .map_err(|err| ToolError::invalid(format!("invalid caption range: {err}")))?,
+                    )
+                    .map_err(|err| ToolError::invalid(format!("invalid caption: {err}")))?;
+                    caption.style = style.clone();
+                    ops.push(Op::AddCaption { caption });
+                    caption_count += 1;
+                }
+            }
+            _ => warnings.push(
+                "no transcript or text hint found; shortform added no captions (run analysis_start with text or whisper first)".into(),
+            ),
+        }
+    } else if captions_enabled {
+        warnings.push("project already has captions; shortform kept them".into());
+    }
+
+    let seconds = duration.as_seconds_f64();
+    let mut render_args = Map::new();
+    if let Some(output) = opt_str(options, "output") {
+        render_args.insert("output".into(), Value::String(output));
+        for key in ["crf", "preset", "chunk_frames"] {
+            if let Some(value) = options.get(key) {
+                render_args.insert(key.to_owned(), value.clone());
+            }
+        }
+        render_args.insert(
+            "target_lufs".into(),
+            json!(opt_f64(options, "target_lufs", -14.0)),
+        );
+        render_args.insert(
+            "true_peak_db".into(),
+            json!(opt_f64(options, "true_peak_db", -1.0)),
+        );
+    }
+    let summary = format!(
+        "assembled {:.1}s shortform cut from '{}' with {} caption(s), {} music track(s), vertical={}",
+        seconds, video_asset.id, caption_count, music_clip_count, vertical
+    );
+    Ok(RecipePlan {
+        recipe: "shortform".into(),
+        batches: vec![RecipeBatch {
+            intent: format!("shortform: {summary}"),
+            ops,
+        }],
+        warnings,
+        summary,
+        render_args: (!render_args.is_empty()).then_some(render_args),
+        qc: false,
+    })
+}
+
 fn plan_qc_deliver(options: &Map<String, Value>) -> Result<RecipePlan, ToolError> {
     let mut render_args = Map::new();
     if let Some(output) = opt_str(options, "output") {
@@ -910,6 +1624,8 @@ fn plan_qc_deliver(options: &Map<String, Value>) -> Result<RecipePlan, ToolError
             "end_ticks",
             "start",
             "end",
+            "target_lufs",
+            "true_peak_db",
         ] {
             if let Some(value) = options.get(key) {
                 render_args.insert(key.to_owned(), value.clone());

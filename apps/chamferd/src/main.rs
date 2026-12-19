@@ -48,6 +48,19 @@ struct Args {
     /// Run the MCP stdio transport instead of the HTTP server.
     #[arg(long)]
     mcp_stdio: bool,
+    /// Run the reproducible M4 gate demo (rushes + brief + music -> vertical
+    /// cut + three variants) in this output folder, then exit.
+    #[arg(long)]
+    gate_demo: Option<PathBuf>,
+    /// Resolution scale for --gate-demo (1.0 = 1080x1920).
+    #[arg(long, default_value_t = 0.2)]
+    gate_scale: f64,
+    /// Cut duration in seconds for --gate-demo.
+    #[arg(long, default_value_t = 60)]
+    gate_duration: i64,
+    /// Output frame rate for --gate-demo.
+    #[arg(long, default_value_t = 5)]
+    gate_fps: u32,
 }
 
 fn parse_actors(args: &Args) -> Result<Vec<ActorConfig>, String> {
@@ -69,6 +82,20 @@ fn parse_actors(args: &Args) -> Result<Vec<ActorConfig>, String> {
 }
 
 async fn run(args: Args) -> Result<(), String> {
+    if let Some(root) = args.gate_demo.clone() {
+        let options = chamfer_agent::demo::GateDemoOptions {
+            root,
+            scale: args.gate_scale,
+            duration_secs: args.gate_duration,
+            fps: args.gate_fps,
+        };
+        let report = chamfer_agent::demo::run_m4_gate_demo(&options)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|err| err.to_string())?
+        );
+        return Ok(());
+    }
     let actors = parse_actors(&args)?;
     let frame_rate = args
         .fps

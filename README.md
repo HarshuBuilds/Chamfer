@@ -14,11 +14,15 @@ A video editor built around one idea: **an agent should be able to work like an 
 
 ## Status
 
-**Agent MVP complete (M2).** An external agent drives the headless `chamferd` daemon over MCP (stdio or HTTP) and HTTP/WebSocket: it imports media, previews and applies typed op batches with verified receipts, runs permission-scoped tools that write an audit log, and renders a captioned 60-second 1080×1920 vertical video. M0 (foundation), M1 (render core), and M2 (agent MVP) are done; the next milestone is **M3 — Desktop MVP**: the egui app with preview, timeline, inspector, media bin, activity feed, and render queue.
+**Short-form workflows complete (M4).** Chamfer now covers local analysis (whisper/word-timed transcripts, scene cuts with thumbnails, beats, VAD silence, subject hints), filler and silence cutting, captions with SRT/VTT import-export and reading-speed checks, guided 9:16 reframe with keyframes, beat sync, sidechain music ducking, EBU R128 loudness normalization with true peak, and one-action 16:9 / 9:16 / 1:1 / 4:5 variants. M0–M3 are done; the full M4 gate demo (a folder of rushes + brief + music → captioned 60-second vertical cut + three variants) is in [docs/demos/m4-gate.md](docs/demos/m4-gate.md).
 
 - **M0 gate demo:** [docs/demos/m0-gate.md](docs/demos/m0-gate.md)
 - **M1 gate demo:** [docs/demos/m1-gate.md](docs/demos/m1-gate.md)
 - **M2 gate demo:** [docs/demos/m2-gate.md](docs/demos/m2-gate.md)
+- **M3 gate demo:** [docs/demos/m3-gate.md](docs/demos/m3-gate.md)
+- **M4 gate demo:** [docs/demos/m4-gate.md](docs/demos/m4-gate.md)
+- **Short-form workflow guide:** [docs/shortform-workflows.md](docs/shortform-workflows.md)
+- **Built-in skill docs:** [docs/skills/README.md](docs/skills/README.md)
 - **Live status and next task:** [PROGRESS.md](PROGRESS.md)
 - **Milestones and exit gates:** [ROADMAP.md](ROADMAP.md)
 - **Locked architecture decisions:** [DECISIONS.md](DECISIONS.md)
@@ -88,7 +92,7 @@ Chamfer is built from the protocol up for **multiple editors — human and machi
 - MCP, HTTP, WebSocket, and CLI on the same command bus
 - `op_preview` (dry-run with projected diff) and `op_apply` (atomic batch, returns a receipt)
 - Read-back verification, permissions, scopes, audit log, per-agent undo
-- Built-in skill recipes: rough-cut, silence-cut, caption, vertical-reframe, beat-sync, music-duck, qc-deliver
+- Built-in skill recipes: rough-cut, silence-cut, caption, vertical-reframe, beat-sync, music-duck, qc-deliver, filler-cut, shortform
 
 ### Export
 
@@ -175,6 +179,8 @@ target\debug\chamferd --project Daemon.chamfer --mcp-stdio
 powershell -NoProfile -File scripts\demo-m0.ps1   # 3-clip cut, undo/redo, crash replay, OTIO export
 powershell -NoProfile -File scripts\demo-m1.ps1   # 60 s 1080p render: effects, captions, audio, MP4 export
 powershell -NoProfile -File scripts\demo-m2.ps1   # agent-driven 60 s 1080x1920 vertical cut over MCP stdio
+powershell -NoProfile -File scripts\demo-m3.ps1   # human + agent live co-editing and export
+powershell -NoProfile -File scripts\demo-m4.ps1   # rushes + brief + music -> captioned vertical cut + 3 variants
 ```
 
 See [docs/demos/m0-gate.md](docs/demos/m0-gate.md), [docs/demos/m1-gate.md](docs/demos/m1-gate.md), and [docs/demos/m2-gate.md](docs/demos/m2-gate.md) for the captured transcripts and evidence. The progress validator is `powershell -NoProfile -File scripts\progress.ps1 -Sync` followed by `powershell -NoProfile -File scripts\progress.ps1` (use `pwsh` on CI, Linux, or macOS).
