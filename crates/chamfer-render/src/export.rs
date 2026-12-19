@@ -23,6 +23,11 @@ pub struct ExportSettings {
     pub chunk_frames: Option<u64>,
     /// Keep the intermediate float WAV next to the output (`.wav`).
     pub keep_audio_wav: bool,
+    /// When set, normalize the exported audio to this integrated loudness
+    /// (LUFS, BS.1770).
+    pub target_lufs: Option<f32>,
+    /// True-peak ceiling in dBTP used when `target_lufs` is set.
+    pub true_peak_db: f32,
 }
 
 impl ExportSettings {
@@ -35,6 +40,8 @@ impl ExportSettings {
             range: None,
             chunk_frames: None,
             keep_audio_wav: false,
+            target_lufs: None,
+            true_peak_db: -1.0,
         }
     }
 }
@@ -85,6 +92,15 @@ pub struct ExportResult {
     pub audio_wav: Option<PathBuf>,
     pub audio_peak_db: f32,
     pub limiter_gain: f32,
+    /// Integrated loudness of the exported audio in LUFS.
+    pub integrated_lufs: f32,
+    /// Estimated true peak of the exported audio in dBTP.
+    pub true_peak_db: f32,
+    /// Integrated loudness before normalization (same as `integrated_lufs`
+    /// when no target was set).
+    pub loudness_before_lufs: f32,
+    /// Gain applied by loudness normalization in dB (0 when not requested).
+    pub loudness_gain_db: f32,
 }
 
 fn sibling_hidden(output: &Path, suffix: &str) -> PathBuf {
@@ -209,6 +225,7 @@ where
             renderer.base_dir(),
         )?;
         let mut audio_buffer = mix.master.clone();
+        let loudness_before_lufs = mix.loudness.integrated_lufs;
         if start_ticks > Tick::ZERO || end_ticks < duration {
             let channels = usize::from(audio_buffer.channels.max(1));
             let total_samples = audio_buffer.samples.len();
@@ -224,6 +241,30 @@ where
                 samples,
             };
         }
+        let (loudness_gain_db, loudness_before_lufs) =
+            if let Some(target_lufs) = settings.target_lufs {
+                let before = chamfer_audio::measure_loudness(
+                    &audio_buffer.samples,
+                    audio_buffer.channels,
+                    audio_buffer.sample_rate,
+                )
+                .integrated_lufs;
+                let normalization = chamfer_audio::normalize_loudness(
+                    &mut audio_buffer.samples,
+                    audio_buffer.channels,
+                    audio_buffer.sample_rate,
+                    target_lufs,
+                    settings.true_peak_db,
+                );
+                (normalization.gain_db, before)
+            } else {
+                (0.0, loudness_before_lufs)
+            };
+        let final_loudness = chamfer_audio::measure_loudness(
+            &audio_buffer.samples,
+            audio_buffer.channels,
+            audio_buffer.sample_rate,
+        );
         chamfer_audio::write_wav_f32(&audio_path, &audio_buffer)?;
         let audio_peak_db = chamfer_audio::peak_dbfs(&audio_buffer.samples);
 
@@ -342,6 +383,10 @@ where
             },
             audio_peak_db,
             limiter_gain: mix.limiter_gain,
+            integrated_lufs: final_loudness.integrated_lufs,
+            true_peak_db: final_loudness.true_peak_db,
+            loudness_before_lufs,
+            loudness_gain_db,
         };
         on_progress(&ExportProgress {
             stage: ExportStage::Done,
