@@ -6,8 +6,12 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+chamfer-audio = { workspace = true }
+chamfer-compositor = { workspace = true }
+chamfer-media = { workspace = true }
 chamfer-model = { workspace = true }
 chamfer-ops = { workspace = true }
+chamfer-render = { workspace = true }
 chamfer-store = { workspace = true }
 chamfer-time = { workspace = true }
 clap = { version = "4", features = ["derive"] }

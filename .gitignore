@@ -40,6 +40,9 @@ chamfer-cache/
 !assets/**/*.webp
 !assets/**/*.gif
 
+# Keep golden-frame test fixtures trackable
+!tests/golden/**/*.png
+
 # Logs and temporary files
 *.log
 *.tmp

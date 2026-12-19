@@ -4,14 +4,14 @@
 > Agents: update this file at the start and end of every session, then run `powershell -NoProfile -File scripts/progress.ps1 -Sync` followed by `powershell -NoProfile -File scripts/progress.ps1`. On CI or with PowerShell 7, use `pwsh` instead of `powershell`.
 
 - **Last updated:** 2026-12-19
-- **Current milestone:** M1
+- **Current milestone:** M2
 - **Active task:** none
-- **Overall progress:** 12/78 (15%)
+- **Overall progress:** 25/78 (32%)
 
 ## Now
 
 ### Current focus
-M0 is complete (all 12 tasks Done, gate demonstrated); next task is M1-01 — media backend trait and FFmpeg/ffprobe discovery + probe parsing.
+M1 is complete (all 13 tasks Done, gate demonstrated). Next task is M2-01 — chamfer-server axum HTTP + WebSocket skeleton with actor tokens and project sessions.
 
 ### In progress
 _none_
@@ -20,17 +20,21 @@ _none_
 _none_
 
 ### Next up
-1. M1-01 — Implement `MediaBackend` trait and FFmpeg/ffprobe sidecar discovery + probe parsing
+1. M2-01 — Implement `chamfer-server` axum HTTP + WebSocket skeleton with actor tokens and project sessions
+2. M2-02 — Implement read tools: `capabilities`, `project_summary`, `timeline_get`, `clip_get`, `media_list`, `media_probe`, `history_list`, `presence_get`
+3. M2-03 — Implement analysis read tools: `transcript_get`, `scenes_get`, `beats_get`
 
 ### Handoff
-- **M0 complete** on branch `deepai-code/complete-m0-milestone` (on top of merged M0-01 `1e605d9`): all 12 tasks Done; PR to `master` prepared after this commit.
-- M0-02..M0-09: CI+deny, `chamfer-time` (13 tests), `chamfer-model` (8), `chamfer-ops` (16 + 2 property), `chamfer-store` (8 + 3 forced-kill), `chamfer-cli` (2 unit + 5 integration).
-- M0-10: OTIO exporter/parser/validator + fixture `tests/fixtures/otio/three_clips.otio` + 4 round-trip tests.
-- M0-11: `apps/chamfer/tests/m0_e2e.rs` — real CLI binary e2e: init/import 3 assets, 3-clip cut, split/trim, undo/redo, forced kill during save, reopen journal replay, OTIO export (file + stdout).
-- M0-12: `scripts/demo-m0.ps1` + `docs/demos/m0-gate.md` with captured transcript and gate evidence; README/CONTRIBUTING updated for runnable workspace.
-- Verification (2026-12-19, Rust 1.99.1, cargo-deny 0.22.3): `cargo fmt --all -- --check` PASS; `cargo clippy --workspace --all-targets -- -D warnings` PASS; `cargo test --workspace` PASS — 62 tests (time 13, model 8, ops 16 + 2 property, store 8 + 3 forced-kill, cli 2 + 5 integration + 4 OTIO, e2e 1); `cargo deny check` PASS; `powershell -NoProfile -File scripts\demo-m0.ps1` PASS (exit 0); progress validator PASS.
-- Environment: `pwsh` is not installed; use `powershell -NoProfile -File scripts\progress.ps1` (Windows PowerShell 5.1). `cargo-deny 0.22.3`, `ffmpeg`/`ffprobe` 9.1 are available. `plan.md` is absent from this worktree; follow `PROGRESS.md`, `ROADMAP.md`, `DECISIONS.md`.
-- Next action: merge the M0 PR, then start M1-01 by claiming it in `PROGRESS.md` after reading ROADMAP M1 and DECISIONS.
+- **M1 complete** on branch `deepai-code/m1-render-core`, pushed and PR **#3** opened against `master` (https://github.com/HarshuBuilds/Chamfer/pull/3): all 13 tasks Done in 70 one-file commits (`d5de111..b38994b`); `plan.md` untouched; awaiting human review/merge (use merge commit or rebase, not squash).
+- M1-01..M1-04 `chamfer-media`: FFmpeg/ffprobe sidecar discovery + exact probe parsing, RGBA decode with rotation/VFR normalization, 48 kHz stereo float audio decode, content-hash keyed 540p all-intra proxy/thumbnail/waveform artifacts, background decode service with read-ahead, stale-seek cancellation, and LRU frame cache; `concat_segments` added for chunked export.
+- M1-05..M1-08 `chamfer-compositor`: wgpu 31 backend (`RGBA16F` linear targets, sRGB output, transforms/crop/opacity/alpha) plus deterministic CPU reference; effects brightness/contrast/saturation, blur, sharpen, vignette, grain, 3D LUT; cosmic-text captions with bundled Roboto fonts and title/outline/shadow/karaoke presets with word highlight; transitions crossfade, dip to black/white, wipe, slide, zoom with clip handles; 19 committed golden PNGs under `tests/golden/compositor/`.
+- M1-09 `chamfer-audio`: offline 48 kHz stereo mix (`audio.gain`, `audio.pan`, `audio.fades`, per-track mute/solo/gain/pan and effects, per-track buses, static -1 dBFS limiter, float WAV reader/writer); tested against analytic expectations and an FFmpeg tone/loudness oracle.
+- M1-10..M1-12 `chamfer-render`: single evaluator `eval(project, sequence, time, base_dir) -> RenderPlan` (effects, keyframes linear/hold/ease/bezier, transitions with handles, karaoke, LUTs); `FrameRenderer` with GPU-preferred/CPU fallback and frame cache; `export_mp4` (offline WAV mix, raw frames + WAV to FFmpeg H.264/AAC, progress events, cancel cleanup, GOP chunking via concat); `render-frame`, `contact-sheet`, PNG helpers; tests cover golden frames, effects, transitions, text, GPU-vs-CPU tolerance, audio oracle from exported AAC, preview-equals-export tolerance, chunked export, cancel cleanup, and contact sheets.
+- M1-13 `chamfer-cli` + demo: added `effect-add`, `transition-add`, `caption-add`, `keyframe-add`, `track-audio`, `render-frame`, `contact-sheet`, `export`; `import` probes real media via `FfmpegBackend` with fallback for dummy M0 fixtures; `add-clip --source-start`; decimal-second parsing (`0.5s`). `scripts/demo-m1.ps1` builds a 60 s 1080p project from generated FFmpeg sources and verifies export (ffprobe streams, duration, frame count, decoded audio levels, SHA256); captured transcript in `docs/demos/m1-gate.md`.
+- Schema and decisions: model schema v2 adds track transitions/effects/muted/solo and ops `AddTransition`, `RemoveTransition`, `SetTrackAudio` with store migration (ADR-010); renderer uses wgpu plus CPU reference (ADR-011); bundled Roboto fonts (ADR-012, listed in `docs/provenance.md`).
+- Verification (2026-12-19, Rust 1.99.1, cargo-deny 0.22.3, ffmpeg/ffprobe 9.1): `cargo fmt --all -- --check` PASS; `cargo clippy --workspace --all-targets -- -D warnings` PASS; `cargo test --workspace` PASS — 92 tests (time 13, model 8, ops 16 + 2 property, store 8 + 3 forced-kill, cli 2 + 5 integration + 2 M1 + 4 OTIO, e2e 1, media 9, compositor 7, audio 6, render 6); `cargo deny check` PASS; `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\demo-m1.ps1 -SkipBuild` PASS (exit 0, release binary); progress validator PASS.
+- Environment: `pwsh` is not installed; use `powershell -NoProfile -File scripts\progress.ps1` (Windows PowerShell 5.1). Demo script builds/uses `target\release\chamfer.exe` (debug builds take ~2x longer for 1080p export). Generated demo media lives in gitignored `target/m1-gate-demo`.
+- Next action: review and merge PR #3 into `master`; then start M2-01 by claiming it in `PROGRESS.md` after reading ROADMAP M2 and DECISIONS.
 
 ## Milestones
 
@@ -38,13 +42,13 @@ _none_
 | Milestone | Name | Done/Total | Status | Target |
 |---|---|---|---|---|
 | M0 | Foundation | 12/12 | Done | Weeks 1-3 |
-| M1 | Render core | 0/13 | Not started | Weeks 4-9 |
+| M1 | Render core | 13/13 | Done | Weeks 4-9 |
 | M2 | Agent MVP | 0/11 | Not started | Weeks 10-13 |
 | M3 | Desktop MVP | 0/11 | Not started | Weeks 14-21 |
 | M4 | Short-form workflows | 0/11 | Not started | Weeks 22-27 |
 | M5 | Alpha hardening | 0/10 | Not started | Weeks 28-33 |
 | M6 | Depth | 0/10 | Not started | Ongoing |
-| **Total** | | 12/78 (15%) | | |
+| **Total** | | 25/78 (32%) | | |
 <!-- progress:summary:end -->
 
 ## Task board
@@ -76,19 +80,19 @@ Tasks are worked in order unless a task is blocked. At most one task may be `In 
 
 | ID | Task | Done when | Status | Completed | Evidence |
 |---|---|---|---|---|---|
-| M1-01 | Implement `MediaBackend` trait and FFmpeg/ffprobe sidecar discovery + probe parsing | Probes MP4/MOV H.264/AAC correctly and reports clear errors for unsupported files | Todo | - | - |
-| M1-02 | Implement frame decode to RGBA and audio decode to float PCM with rotation/VFR normalization | Tests cover rotated, VFR, and 48 kHz sources | Todo | - | - |
-| M1-03 | Implement proxy (540p all-intra), thumbnail, and waveform generation on import | Artifacts are content-hash keyed and generated in the background | Todo | - | - |
-| M1-04 | Implement decode service (thread pool, read-ahead, cancel/restart, LRU frame cache) | Seeking during playback cancels stale decodes; cache hits are tested | Todo | - | - |
-| M1-05 | Implement wgpu compositor core (RGBA16F targets, linear compositing, sRGB output, transform/crop/opacity) | Golden tests cover transform, crop, and alpha compositing | Todo | - | - |
-| M1-06 | Implement v1 video effects (brightness/contrast/saturation, blur, sharpen, vignette, grain, 3D LUT) | Each effect has a golden-frame test and a param schema | Todo | - | - |
-| M1-07 | Implement text and caption rendering (cosmic-text shaping, cached textures, presets, word highlight) | Titles, outline/shadow presets, and word-level highlight match golden frames | Todo | - | - |
-| M1-08 | Implement transitions (crossfade, dip to black/white, wipe, slide, zoom) with clip handles | Each transition renders correctly at start, midpoint, and end | Todo | - | - |
-| M1-09 | Implement `chamfer-audio` offline mix (48 kHz, gain, pan, fades, track mix, limiter, ducking-ready buses) | Mixdown WAV matches reference levels and has tests | Todo | - | - |
-| M1-10 | Implement the single evaluator (`eval` → `RenderPlan`) shared by preview, thumbnails, contact sheets, QC, and export | Only one frame-evaluation code path exists and every caller uses it | Todo | - | - |
-| M1-11 | Implement MP4 export (frame loop, raw frames + WAV to FFmpeg H.264/AAC, progress, cancel, chunking) | A 60 s 1080p project exports to a valid MP4 with progress events | Todo | - | - |
-| M1-12 | Add golden-frame, audio-oracle, and preview-equals-export tests | The suite runs in CI or a local GPU runner and matches within tolerance | Todo | - | - |
-| M1-13 | Record the M1 gate demo (CLI cuts and exports a 60 s video) | Demo shows effects, transition, caption, audio mix, and verified output | Todo | - | - |
+| M1-01 | Implement `MediaBackend` trait and FFmpeg/ffprobe sidecar discovery + probe parsing | Probes MP4/MOV H.264/AAC correctly and reports clear errors for unsupported files | Done | 2026-12-19 | `chamfer-media` sidecar discovery + `probe.rs`: exact probe parsing for H.264/AAC MP4/MOV, typed errors for unsupported files; `tests/media.rs` `probe_parses_decimal_seconds_exactly` + `probes_h264_aac_mp4_and_rejects_unsupported_media` PASS |
+| M1-02 | Implement frame decode to RGBA and audio decode to float PCM with rotation/VFR normalization | Tests cover rotated, VFR, and 48 kHz sources | Done | 2026-12-19 | `chamfer-media` `decode.rs`: frame decode to RGBA with rotation metadata + VFR timestamp normalization; audio decode to 48 kHz stereo float PCM; `decodes_frames_with_rotation_and_vfr_normalization` + `decodes_audio_to_48k_stereo_float_pcm` PASS |
+| M1-03 | Implement proxy (540p all-intra), thumbnail, and waveform generation on import | Artifacts are content-hash keyed and generated in the background | Done | 2026-12-19 | `chamfer-media` `artifacts.rs`: content-hash keyed 540p all-intra proxy, thumbnail, and waveform generation with background service; `generates_content_hash_keyed_proxy_thumbnail_and_waveform` PASS |
+| M1-04 | Implement decode service (thread pool, read-ahead, cancel/restart, LRU frame cache) | Seeking during playback cancels stale decodes; cache hits are tested | Done | 2026-12-19 | `chamfer-media` `service.rs`: decode thread pool, read-ahead prefetch, stale-seek cancel/restart, bounded LRU frame cache; `frame_cache_lru_evicts_oldest_and_counts_hits`, `decode_service_caches_hits_and_prefetches`, `decode_service_cancels_stale_seek_and_bounds_cache` PASS |
+| M1-05 | Implement wgpu compositor core (RGBA16F targets, linear compositing, sRGB output, transform/crop/opacity) | Golden tests cover transform, crop, and alpha compositing | Done | 2026-12-19 | `chamfer-compositor`: wgpu 31 backend (RGBA16F linear targets, sRGB output, transform/crop/opacity/alpha) + deterministic CPU reference; golden tests `transform_crop_opacity_and_alpha_compositing`, `golden_frames_match`, `gpu_backend_matches_cpu_reference` PASS |
+| M1-06 | Implement v1 video effects (brightness/contrast/saturation, blur, sharpen, vignette, grain, 3D LUT) | Each effect has a golden-frame test and a param schema | Done | 2026-12-19 | `chamfer-compositor` `effects.rs`: brightness/contrast/saturation, blur, sharpen, vignette, grain, 3D LUT with param schemas and known-kind validation; `effects_analytic_behaviour`, `effect_catalog_schemas_and_parsing`, and golden frames PASS |
+| M1-07 | Implement text and caption rendering (cosmic-text shaping, cached textures, presets, word highlight) | Titles, outline/shadow presets, and word-level highlight match golden frames | Done | 2026-12-19 | `chamfer-compositor` `text.rs`: cosmic-text shaping with bundled Roboto, cached textures, title/outline/shadow/karaoke presets, word-level highlight; `text_presets_highlight_and_cache` + golden frames PASS |
+| M1-08 | Implement transitions (crossfade, dip to black/white, wipe, slide, zoom) with clip handles | Each transition renders correctly at start, midpoint, and end | Done | 2026-12-19 | `chamfer-compositor` `transitions.rs`: crossfade, dip to black/white, wipe, slide, zoom with clip handles; `transitions_endpoints_and_midpoints` at start/mid/end + golden frames PASS |
+| M1-09 | Implement `chamfer-audio` offline mix (48 kHz, gain, pan, fades, track mix, limiter, ducking-ready buses) | Mixdown WAV matches reference levels and has tests | Done | 2026-12-19 | `chamfer-audio`: 48 kHz stereo offline mix with `audio.gain`/`pan`/`fades`, track mute/solo/gain/pan, per-track buses, -1 dBFS limiter, float WAV; 6 tests incl. FFmpeg tone/loudness oracle PASS |
+| M1-10 | Implement the single evaluator (`eval` → `RenderPlan`) shared by preview, thumbnails, contact sheets, QC, and export | Only one frame-evaluation code path exists and every caller uses it | Done | 2026-12-19 | `chamfer-render` `eval.rs`: single evaluator `eval -> RenderPlan` used by preview, contact sheets, and export; keyframes linear/hold/ease/bezier, transitions, karaoke, LUT loading; 4 eval tests PASS |
+| M1-11 | Implement MP4 export (frame loop, raw frames + WAV to FFmpeg H.264/AAC, progress, cancel, chunking) | A 60 s 1080p project exports to a valid MP4 with progress events | Done | 2026-12-19 | `chamfer-render` `export.rs`: offline WAV + frame loop to FFmpeg H.264/AAC with progress events, cancel cleanup, GOP chunking via concat; `preview_export_audio_oracle_and_chunking` + CLI M1 export/chunk/range tests PASS |
+| M1-12 | Add golden-frame, audio-oracle, and preview-equals-export tests | The suite runs in CI or a local GPU runner and matches within tolerance | Done | 2026-12-19 | 19 golden PNGs in `tests/golden/compositor/`, audio oracle on exported AAC, preview-equals-export pixel tolerance, GPU-vs-CPU tolerance; compositor 7 + audio 6 + render 6 tests PASS |
+| M1-13 | Record the M1 gate demo (CLI cuts and exports a 60 s video) | Demo shows effects, transition, caption, audio mix, and verified output | Done | 2026-12-19 | `scripts/demo-m1.ps1` + `docs/demos/m1-gate.md`: generated 60 s 1080p source, built 4-clip timeline with effects/keyframes/transitions/captions/audio solo, rendered preview + sheet, exported 60 s 1080p MP4 (h264 1920x1080 1800 frames, AAC 48 kHz stereo mean -32.2 dB max -29 dB, 36,797,260 bytes, SHA256 808D1E6F...0F383, 14 progress events), demo exit 0 PASS |
 
 ### M2 — Agent MVP (Weeks 10–13)
 
@@ -204,3 +208,5 @@ Append one row per work session. Do not edit or delete older rows.
 | 2026-12-19 | Lead agent | M0-10: added OTIO exporter, validator/parser, and committed fixture round-trip test | 6e974a7 | M0-11 |
 | 2026-12-19 | Lead agent | M0-11: added end-to-end CLI binary scenario test covering 3 clips, split/trim, undo/redo, kill/reopen, OTIO | c6410e9 | M0-12 |
 | 2026-12-19 | Lead agent | M0-12 + M0 gate passed: demo script/transcript (3-clip cut, undo/redo, crash replay, OTIO export), README/CONTRIBUTING updated; fmt, clippy, 62 workspace tests, cargo-deny, progress validator all PASS | pending | M1-01 |
+| 2026-12-19 | Lead agent | M1-01..M1-13 + M1 gate passed: media pipeline, compositor (wgpu+CPU), text/transitions, offline audio mix, single evaluator, MP4 export/preview/contact sheet, CLI commands, golden/audio-oracle tests, demo script and transcript; fmt, clippy, 92 workspace tests, cargo-deny, progress validator all PASS | d5de111..b38994b | M2-01 |
+| 2026-12-19 | Lead agent | Committed M1 work as 70 one-file commits (`d5de111..b38994b`), added golden PNG tracking exception and Roboto license file, pushed `deepai-code/m1-render-core`, opened PR #3 to `master`; check_commits 70/70 PASS, gates rerun PASS | d5de111..b38994b, PR #3 | M2-01 |

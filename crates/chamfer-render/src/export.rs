@@ -1,0 +1,370 @@
+//! MP4 export: offline audio mix to float WAV, sequential frame loop to
+//! FFmpeg H.264/AAC, progress events, cancellation, and optional GOP chunking.
+
+use crate::error::RenderError;
+use crate::eval::eval;
+use crate::render::FrameRenderer;
+use chamfer_audio::{ticks_to_samples, AudioBuffer};
+use chamfer_media::{EncodeJob, Frame, PixelFormat};
+use chamfer_model::{Project, Sequence};
+use chamfer_time::{FrameRate, Tick, TimeRange};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Settings for one MP4 export.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportSettings {
+    pub output_path: PathBuf,
+    pub crf: Option<u32>,
+    /// Optional frame-aligned time range (defaults to the whole sequence).
+    pub range: Option<TimeRange>,
+    /// When set, video is rendered in segments of this many frames and then
+    /// concatenated (GOP-aligned segments, audio muxed after concat).
+    pub chunk_frames: Option<u64>,
+    /// Keep the intermediate float WAV next to the output (`.wav`).
+    pub keep_audio_wav: bool,
+}
+
+impl ExportSettings {
+    /// Export settings for an output MP4 path with defaults.
+    #[must_use]
+    pub fn new(output_path: impl Into<PathBuf>) -> Self {
+        Self {
+            output_path: output_path.into(),
+            crf: None,
+            range: None,
+            chunk_frames: None,
+            keep_audio_wav: false,
+        }
+    }
+}
+
+/// Export phase reported in progress events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportStage {
+    Audio,
+    Video,
+    Mux,
+    Done,
+}
+
+impl ExportStage {
+    /// Lowercase stage name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Audio => "audio",
+            Self::Video => "video",
+            Self::Mux => "mux",
+            Self::Done => "done",
+        }
+    }
+}
+
+/// One export progress event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExportProgress {
+    pub stage: ExportStage,
+    pub frames_done: u64,
+    pub total_frames: u64,
+    /// Completion in `[0.0, 1.0]`.
+    pub fraction: f32,
+}
+
+/// Summary of a completed export.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportResult {
+    pub output_path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub frame_rate: FrameRate,
+    pub frames: u64,
+    pub duration_ticks: Tick,
+    pub bytes: u64,
+    /// Present when `keep_audio_wav` was set.
+    pub audio_wav: Option<PathBuf>,
+    pub audio_peak_db: f32,
+    pub limiter_gain: f32,
+}
+
+fn sibling_hidden(output: &Path, suffix: &str) -> PathBuf {
+    let name = output
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("output.mp4");
+    output.with_file_name(format!(".{name}.{suffix}"))
+}
+
+fn render_frame(
+    renderer: &mut FrameRenderer,
+    project: &Project,
+    sequence: &Sequence,
+    frame_time: Tick,
+) -> Result<Frame, RenderError> {
+    let plan = eval(project, sequence, frame_time, renderer.base_dir())?;
+    let image = renderer.render_plan(&plan, project)?;
+    Frame::new(
+        image.width,
+        image.height,
+        PixelFormat::Rgba8,
+        frame_time,
+        image.pixels,
+    )
+    .map_err(RenderError::Media)
+}
+
+/// Export a sequence to an MP4 (H.264/AAC) with progress events and cancel.
+#[allow(clippy::too_many_arguments)]
+pub fn export_mp4<F>(
+    renderer: &mut FrameRenderer,
+    project: &Project,
+    sequence: &Sequence,
+    settings: &ExportSettings,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<ExportResult, RenderError>
+where
+    F: FnMut(&ExportProgress),
+{
+    let width = sequence.resolution.width;
+    let height = sequence.resolution.height;
+    if width == 0 || height == 0 {
+        return Err(RenderError::InvalidRequest(
+            "sequence resolution must be positive".into(),
+        ));
+    }
+    let duration = chamfer_audio::sequence_duration(sequence);
+    if duration <= Tick::ZERO {
+        return Err(RenderError::InvalidRequest(
+            "sequence has no clips to export".into(),
+        ));
+    }
+    let (start_ticks, end_ticks) = match settings.range {
+        Some(range) => {
+            if range.end <= range.start {
+                return Err(RenderError::InvalidRequest(
+                    "export range end must be after start".into(),
+                ));
+            }
+            let start = range.start.max(Tick::ZERO);
+            let end = range.end.min(duration);
+            if end <= start {
+                return Err(RenderError::InvalidRequest(
+                    "export range does not overlap the sequence".into(),
+                ));
+            }
+            (start, end)
+        }
+        None => (Tick::ZERO, duration),
+    };
+    let start_frame = if start_ticks <= Tick::ZERO {
+        0
+    } else {
+        sequence.frame_rate.ticks_to_frame_ceil(start_ticks)
+    };
+    let end_frame = sequence.frame_rate.ticks_to_frame_ceil(end_ticks);
+    if end_frame <= start_frame {
+        return Err(RenderError::InvalidRequest(
+            "export range contains no frames".into(),
+        ));
+    }
+    let total_frames = (end_frame - start_frame) as u64;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(RenderError::Cancelled);
+    }
+
+    let output_path = settings.output_path.clone();
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let audio_path = if settings.keep_audio_wav {
+        output_path.with_extension("wav")
+    } else {
+        sibling_hidden(&output_path, "audio.tmp.wav")
+    };
+    let chunk_paths: Vec<PathBuf> = match settings.chunk_frames {
+        Some(size) if size > 0 && total_frames > size => (0..total_frames.div_ceil(size))
+            .map(|index| sibling_hidden(&output_path, &format!("chunk-{index:03}.mp4")))
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    let result = (|| -> Result<ExportResult, RenderError> {
+        // 1. Offline audio mix to float WAV.
+        on_progress(&ExportProgress {
+            stage: ExportStage::Audio,
+            frames_done: 0,
+            total_frames,
+            fraction: 0.0,
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return Err(RenderError::Cancelled);
+        }
+        let mix = chamfer_audio::mix_sequence(
+            project,
+            sequence,
+            renderer.backend().as_ref(),
+            renderer.base_dir(),
+        )?;
+        let mut audio_buffer = mix.master.clone();
+        if start_ticks > Tick::ZERO || end_ticks < duration {
+            let channels = usize::from(audio_buffer.channels.max(1));
+            let total_samples = audio_buffer.samples.len();
+            let start_sample = (ticks_to_samples(start_ticks.0) * channels).min(total_samples);
+            let end_sample = (ticks_to_samples(end_ticks.0) * channels).min(total_samples);
+            let mut samples = Vec::with_capacity(end_sample.saturating_sub(start_sample));
+            if end_sample > start_sample {
+                samples.extend_from_slice(&audio_buffer.samples[start_sample..end_sample]);
+            }
+            audio_buffer = AudioBuffer {
+                sample_rate: audio_buffer.sample_rate,
+                channels: audio_buffer.channels,
+                samples,
+            };
+        }
+        chamfer_audio::write_wav_f32(&audio_path, &audio_buffer)?;
+        let audio_peak_db = chamfer_audio::peak_dbfs(&audio_buffer.samples);
+
+        // 2. Frame loop + encode.
+        let mut frames_done = 0u64;
+        let chunk_size = settings.chunk_frames.unwrap_or(0);
+        if chunk_size > 0 && total_frames > chunk_size {
+            for (chunk_index, chunk_path) in chunk_paths.iter().enumerate() {
+                let chunk_start = frames_done;
+                let chunk_end = (chunk_start + chunk_size).min(total_frames);
+                let job = EncodeJob {
+                    output_path: chunk_path.clone(),
+                    width,
+                    height,
+                    frame_rate: sequence.frame_rate,
+                    range: None,
+                    audio_wav: None,
+                    crf: settings.crf,
+                    frames: Vec::new(),
+                };
+                let mut encoder = renderer.backend().open_encoder(&job)?;
+                for local in chunk_start..chunk_end {
+                    if cancel.load(Ordering::Relaxed) {
+                        encoder.cancel();
+                        return Err(RenderError::Cancelled);
+                    }
+                    let frame_time = sequence
+                        .frame_rate
+                        .frame_to_ticks(start_frame + local as i64)?;
+                    let frame = render_frame(renderer, project, sequence, frame_time)?;
+                    encoder.write_frame(&frame)?;
+                    frames_done += 1;
+                    on_progress(&ExportProgress {
+                        stage: ExportStage::Video,
+                        frames_done,
+                        total_frames,
+                        fraction: frames_done as f32 / total_frames as f32,
+                    });
+                }
+                encoder.finish()?;
+                let _ = chunk_index;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(RenderError::Cancelled);
+            }
+            on_progress(&ExportProgress {
+                stage: ExportStage::Mux,
+                frames_done,
+                total_frames,
+                fraction: frames_done as f32 / total_frames as f32,
+            });
+            renderer.backend().concat_segments(
+                &chunk_paths,
+                Some(audio_path.as_path()),
+                &output_path,
+            )?;
+        } else {
+            let job = EncodeJob {
+                output_path: output_path.clone(),
+                width,
+                height,
+                frame_rate: sequence.frame_rate,
+                range: None,
+                audio_wav: Some(audio_path.clone()),
+                crf: settings.crf,
+                frames: Vec::new(),
+            };
+            let mut encoder = renderer.backend().open_encoder(&job)?;
+            for index in 0..total_frames {
+                if cancel.load(Ordering::Relaxed) {
+                    encoder.cancel();
+                    return Err(RenderError::Cancelled);
+                }
+                let frame_time = sequence
+                    .frame_rate
+                    .frame_to_ticks(start_frame + index as i64)?;
+                let frame = render_frame(renderer, project, sequence, frame_time)?;
+                encoder.write_frame(&frame)?;
+                frames_done += 1;
+                on_progress(&ExportProgress {
+                    stage: ExportStage::Video,
+                    frames_done,
+                    total_frames,
+                    fraction: frames_done as f32 / total_frames as f32,
+                });
+            }
+            on_progress(&ExportProgress {
+                stage: ExportStage::Mux,
+                frames_done,
+                total_frames,
+                fraction: frames_done as f32 / total_frames as f32,
+            });
+            encoder.finish()?;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(RenderError::Cancelled);
+        }
+
+        let bytes = std::fs::metadata(&output_path)?.len();
+        let duration_ticks = sequence
+            .frame_rate
+            .frame_to_ticks(end_frame)?
+            .saturating_sub(sequence.frame_rate.frame_to_ticks(start_frame)?);
+        let result = ExportResult {
+            output_path: output_path.clone(),
+            width,
+            height,
+            frame_rate: sequence.frame_rate,
+            frames: total_frames,
+            duration_ticks,
+            bytes,
+            audio_wav: if settings.keep_audio_wav {
+                Some(audio_path.clone())
+            } else {
+                None
+            },
+            audio_peak_db,
+            limiter_gain: mix.limiter_gain,
+        };
+        on_progress(&ExportProgress {
+            stage: ExportStage::Done,
+            frames_done: total_frames,
+            total_frames,
+            fraction: 1.0,
+        });
+        Ok(result)
+    })();
+
+    if result.is_err() {
+        let _ = std::fs::remove_file(&audio_path);
+        for chunk in &chunk_paths {
+            let _ = std::fs::remove_file(chunk);
+        }
+        let _ = std::fs::remove_file(&output_path);
+    } else {
+        for chunk in &chunk_paths {
+            let _ = std::fs::remove_file(chunk);
+        }
+        if !settings.keep_audio_wav {
+            let _ = std::fs::remove_file(&audio_path);
+        }
+    }
+    result
+}
