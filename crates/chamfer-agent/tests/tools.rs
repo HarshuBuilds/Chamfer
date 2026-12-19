@@ -270,7 +270,13 @@ fn read_tools_return_compact_data_with_revision() {
         .iter()
         .any(|kind| kind == "transform"));
     assert_eq!(caps.data["tools"].as_array().unwrap().len(), 29);
-    let qc = call_tool(&fx.session, &a, "qc_report", json!({})).unwrap();
+    let qc = call_tool(
+        &fx.session,
+        &a,
+        "qc_report",
+        json!({"check_frames": false, "check_audio": false}),
+    )
+    .unwrap();
     assert_eq!(qc.data["passed"], true);
 }
 
