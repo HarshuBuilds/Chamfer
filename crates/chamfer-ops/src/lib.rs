@@ -7,7 +7,7 @@
 
 use chamfer_model::{
     Asset, AssetId, Caption, CaptionId, Clip, ClipId, Effect, EffectId, Keyframe, KeyframeId,
-    ModelError, Project, Sequence, Track, TrackId,
+    ModelError, Project, Sequence, Track, TrackId, Transition, TransitionId,
 };
 use chamfer_time::Tick;
 use chamfer_time::TimeRange;
@@ -135,9 +135,22 @@ pub enum Op {
     RemoveCaption {
         caption_id: CaptionId,
     },
+    AddTransition {
+        track_id: TrackId,
+        transition: Transition,
+    },
+    RemoveTransition {
+        track_id: TrackId,
+        transition_id: TransitionId,
+    },
     SetTrackEnabled {
         track_id: TrackId,
         enabled: bool,
+    },
+    SetTrackAudio {
+        track_id: TrackId,
+        muted: Option<bool>,
+        solo: Option<bool>,
     },
 }
 
@@ -203,6 +216,10 @@ pub enum OpError {
     DuplicateCaption(CaptionId),
     #[error("caption '{0}' not found")]
     CaptionNotFound(CaptionId),
+    #[error("duplicate transition id '{0}' on track '{1}'")]
+    DuplicateTransition(TransitionId, TrackId),
+    #[error("transition '{0}' not found on track '{1}'")]
+    TransitionNotFound(TransitionId, TrackId),
     #[error("duplicate effect id '{0}' on clip '{1}'")]
     DuplicateEffect(EffectId, ClipId),
     #[error("effect '{0}' not found on clip '{1}'")]
@@ -474,6 +491,26 @@ pub fn invert_batch(
         }
     }
 
+    // Remove transitions that were added or changed in `after`.
+    for after_seq in &after.sequences {
+        for after_track in &after_seq.tracks {
+            let before_track = before
+                .sequence_by_id(&after_seq.id)
+                .and_then(|seq| seq.track(&after_track.id));
+            for transition in &after_track.transitions {
+                let unchanged = before_track
+                    .and_then(|track| track.transitions.iter().find(|old| old.id == transition.id))
+                    .is_some_and(|old| old == transition);
+                if !unchanged {
+                    ops.push(Op::RemoveTransition {
+                        track_id: after_track.id.clone(),
+                        transition_id: transition.id.clone(),
+                    });
+                }
+            }
+        }
+    }
+
     // Remove assets that were added.
     for asset in &after.assets {
         if !before.assets.iter().any(|old| old.id == asset.id) {
@@ -503,6 +540,44 @@ pub fn invert_batch(
                     track_id: before_track.id.clone(),
                     enabled: before_track.enabled,
                 });
+            }
+            if before_track.muted != after_track.muted || before_track.solo != after_track.solo {
+                ops.push(Op::SetTrackAudio {
+                    track_id: before_track.id.clone(),
+                    muted: Some(before_track.muted),
+                    solo: Some(before_track.solo),
+                });
+            }
+        }
+    }
+
+    // Restore transitions that were removed or changed.
+    for before_seq in &before.sequences {
+        let Some(after_seq) = after.sequence_by_id(&before_seq.id) else {
+            return Err(OpError::NonInvertible(format!(
+                "sequence '{}' is missing after the batch",
+                before_seq.id
+            )));
+        };
+        for before_track in &before_seq.tracks {
+            let Some(after_track) = after_seq.track(&before_track.id) else {
+                return Err(OpError::NonInvertible(format!(
+                    "track '{}' is missing after the batch",
+                    before_track.id
+                )));
+            };
+            for transition in &before_track.transitions {
+                let unchanged = after_track
+                    .transitions
+                    .iter()
+                    .find(|new| new.id == transition.id)
+                    .is_some_and(|new| new == transition);
+                if !unchanged {
+                    ops.push(Op::AddTransition {
+                        track_id: before_track.id.clone(),
+                        transition: transition.clone(),
+                    });
+                }
             }
         }
     }
@@ -1091,6 +1166,75 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<String, OpError> {
             let track = track_mut(sequence, track_id)?;
             track.enabled = *enabled;
             Ok(format!("set_track_enabled {} {}", track_id, enabled))
+        }
+        Op::SetTrackAudio {
+            track_id,
+            muted,
+            solo,
+        } => {
+            let sequence = first_sequence_mut(project)?;
+            let track = track_mut(sequence, track_id)?;
+            if let Some(muted) = muted {
+                track.muted = *muted;
+            }
+            if let Some(solo) = solo {
+                track.solo = *solo;
+            }
+            Ok(format!("set_track_audio {track_id}"))
+        }
+        Op::AddTransition {
+            track_id,
+            transition,
+        } => {
+            let sequence = first_sequence_mut(project)?;
+            let track = track_mut(sequence, track_id)?;
+            if track
+                .transitions
+                .iter()
+                .any(|existing| existing.id == transition.id)
+            {
+                return Err(OpError::DuplicateTransition(
+                    transition.id.clone(),
+                    track_id.clone(),
+                ));
+            }
+            if transition.duration <= Tick::ZERO {
+                return Err(ModelError::InvalidTransition(
+                    transition.id.clone(),
+                    track_id.clone(),
+                    "duration must be positive".into(),
+                )
+                .into());
+            }
+            if transition.at < Tick::ZERO {
+                return Err(ModelError::InvalidTransition(
+                    transition.id.clone(),
+                    track_id.clone(),
+                    "time must not be negative".into(),
+                )
+                .into());
+            }
+            track.transitions.push(transition.clone());
+            track
+                .transitions
+                .sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+            Ok(format!("add_transition {} on {}", transition.id, track_id))
+        }
+        Op::RemoveTransition {
+            track_id,
+            transition_id,
+        } => {
+            let sequence = first_sequence_mut(project)?;
+            let track = track_mut(sequence, track_id)?;
+            let position = track
+                .transitions
+                .iter()
+                .position(|transition| &transition.id == transition_id)
+                .ok_or_else(|| {
+                    OpError::TransitionNotFound(transition_id.clone(), track_id.clone())
+                })?;
+            track.transitions.remove(position);
+            Ok(format!("remove_transition {transition_id} from {track_id}"))
         }
     }
 }
