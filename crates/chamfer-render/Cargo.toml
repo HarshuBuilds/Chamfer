@@ -6,3 +6,15 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+chamfer-audio = { workspace = true }
+chamfer-compositor = { workspace = true }
+chamfer-media = { workspace = true }
+chamfer-model = { workspace = true }
+chamfer-time = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+png = "0.17"
+
+[dev-dependencies]
+tempfile = "3"
