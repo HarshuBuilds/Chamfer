@@ -881,6 +881,100 @@ fn preview_export_audio_oracle_and_chunking() {
 }
 
 #[test]
+fn export_normalizes_loudness_to_target_with_true_peak_ceiling() {
+    let backend = match FfmpegBackend::discover() {
+        Ok(backend) => backend,
+        Err(err) => {
+            eprintln!("skipping loudness export test: {err}");
+            return;
+        }
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let video_path = dir.path().join("base.mp4");
+    make_video(&backend.sidecar().ffmpeg, &video_path);
+    let tone_path = dir.path().join("tone.wav");
+    write_sine(&tone_path, 2.0, 0.25, 440.0);
+    let video_probe = backend.probe(&video_path).expect("probe video");
+    let tone_probe = backend.probe(&tone_path).expect("probe tone");
+    let mut project = chamfer_model::Project::new_with_rate(
+        "loudness",
+        FrameRate::FPS_30,
+        chamfer_model::Resolution {
+            width: 160,
+            height: 120,
+        },
+    );
+    project
+        .assets
+        .push(video_asset_from_probe("v1", "base.mp4", &video_probe));
+    project
+        .assets
+        .push(audio_asset_from_probe("tone", "tone.wav", &tone_probe));
+    add_video_clip(&mut project, "V1", "c1", "v1", Tick::ZERO, sec(1));
+    add_video_clip(&mut project, "A1", "music", "tone", Tick::ZERO, sec(1));
+    let sequence = project.sequence().expect("seq").clone();
+    let backend_arc: Arc<dyn MediaBackend> = Arc::new(backend.clone());
+    let mut renderer = FrameRenderer::new_cpu(backend_arc, Some(dir.path().to_path_buf()));
+    let output_path = dir.path().join("normalized.mp4");
+    let settings = ExportSettings {
+        crf: Some(28),
+        target_lufs: Some(-20.0),
+        true_peak_db: -1.0,
+        ..ExportSettings::new(&output_path)
+    };
+    let cancel = AtomicBool::new(false);
+    let result = export_mp4(
+        &mut renderer,
+        &project,
+        &sequence,
+        &settings,
+        &cancel,
+        |_progress| {},
+    )
+    .expect("export");
+    assert_eq!(result.frames, 30);
+    assert!(result.bytes > 0);
+    assert!(
+        result.loudness_before_lufs.is_finite(),
+        "before loudness {}",
+        result.loudness_before_lufs
+    );
+    assert!(
+        (result.integrated_lufs + 20.0).abs() < 0.5,
+        "got {}",
+        result.integrated_lufs
+    );
+    assert!(result.loudness_gain_db < 0.0);
+    assert!(
+        (result.loudness_before_lufs + result.loudness_gain_db - result.integrated_lufs).abs()
+            < 0.25
+    );
+    assert!(
+        result.true_peak_db <= -1.0 + 0.25,
+        "true peak {}",
+        result.true_peak_db
+    );
+
+    // Without a target the gain is 0 and the measurement matches the mix.
+    let plain_path = dir.path().join("plain.mp4");
+    let plain_settings = ExportSettings {
+        crf: Some(28),
+        ..ExportSettings::new(&plain_path)
+    };
+    let plain = export_mp4(
+        &mut renderer,
+        &project,
+        &sequence,
+        &plain_settings,
+        &cancel,
+        |_progress| {},
+    )
+    .expect("plain export");
+    assert_eq!(plain.loudness_gain_db, 0.0);
+    assert!((plain.integrated_lufs - plain.loudness_before_lufs).abs() < 1e-3);
+}
+
+#[test]
 fn frame_encoder_roundtrip_helper() {
     // Ensure Frame can be built from a rendered image and PNG helpers handle errors.
     let frame = Frame::new(2, 2, PixelFormat::Rgba8, Tick::ZERO, vec![0u8; 16]).expect("frame");
