@@ -14,10 +14,11 @@ A video editor built around one idea: **an agent should be able to work like an 
 
 ## Status
 
-**Render core complete (M1).** The CLI cuts a 60-second 1080p video with effects, a transition, captions, and audio, renders preview frames and contact sheets, and exports an MP4 — all through the headless engine. M0 (foundation) and M1 (render core) are done; the next milestone is **M2 — Agent MVP**: HTTP/WebSocket server, MCP tools, permissions, recipes, and the headless daemon.
+**Agent MVP complete (M2).** An external agent drives the headless `chamferd` daemon over MCP (stdio or HTTP) and HTTP/WebSocket: it imports media, previews and applies typed op batches with verified receipts, runs permission-scoped tools that write an audit log, and renders a captioned 60-second 1080×1920 vertical video. M0 (foundation), M1 (render core), and M2 (agent MVP) are done; the next milestone is **M3 — Desktop MVP**: the egui app with preview, timeline, inspector, media bin, activity feed, and render queue.
 
 - **M0 gate demo:** [docs/demos/m0-gate.md](docs/demos/m0-gate.md)
 - **M1 gate demo:** [docs/demos/m1-gate.md](docs/demos/m1-gate.md)
+- **M2 gate demo:** [docs/demos/m2-gate.md](docs/demos/m2-gate.md)
 - **Live status and next task:** [PROGRESS.md](PROGRESS.md)
 - **Milestones and exit gates:** [ROADMAP.md](ROADMAP.md)
 - **Locked architecture decisions:** [DECISIONS.md](DECISIONS.md)
@@ -119,7 +120,7 @@ Chamfer is built from the protocol up for **multiple editors — human and machi
 
 ## Repository layout
 
-The workspace layout after M1 (crates not yet filled in are scaffolds for upcoming milestones):
+The workspace layout after M2 (crates not yet filled in are scaffolds for upcoming milestones):
 
 ```
 chamfer/
@@ -166,12 +167,17 @@ cargo deny check
 target\debug\chamfer --help
 target\debug\chamfer init Sample.chamfer --name "Sample" --fps 30
 
+# Headless daemon: HTTP + WebSocket, or MCP over stdio
+target\debug\chamferd --create Daemon.chamfer --name "Demo" --port 0 --actor editor:edit:dev-token
+target\debug\chamferd --project Daemon.chamfer --mcp-stdio
+
 # Reproducible gate demos
 powershell -NoProfile -File scripts\demo-m0.ps1   # 3-clip cut, undo/redo, crash replay, OTIO export
 powershell -NoProfile -File scripts\demo-m1.ps1   # 60 s 1080p render: effects, captions, audio, MP4 export
+powershell -NoProfile -File scripts\demo-m2.ps1   # agent-driven 60 s 1080x1920 vertical cut over MCP stdio
 ```
 
-See [docs/demos/m0-gate.md](docs/demos/m0-gate.md) and [docs/demos/m1-gate.md](docs/demos/m1-gate.md) for the captured transcripts and evidence. The progress validator is `powershell -NoProfile -File scripts\progress.ps1 -Sync` followed by `powershell -NoProfile -File scripts\progress.ps1` (use `pwsh` on CI, Linux, or macOS).
+See [docs/demos/m0-gate.md](docs/demos/m0-gate.md), [docs/demos/m1-gate.md](docs/demos/m1-gate.md), and [docs/demos/m2-gate.md](docs/demos/m2-gate.md) for the captured transcripts and evidence. The progress validator is `powershell -NoProfile -File scripts\progress.ps1 -Sync` followed by `powershell -NoProfile -File scripts\progress.ps1` (use `pwsh` on CI, Linux, or macOS).
 
 ## Contributing
 
