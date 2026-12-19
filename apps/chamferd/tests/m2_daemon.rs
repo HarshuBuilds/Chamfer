@@ -8,6 +8,17 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Render-backed tests skip on machines without FFmpeg (same policy as the
+/// M1 CLI/media tests); CI installs FFmpeg so they always run there.
+fn ffmpeg_available() -> bool {
+    ["ffmpeg", "ffprobe"].iter().all(|tool| {
+        Command::new(tool)
+            .arg("-version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    })
+}
+
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_chamferd")
 }
@@ -182,6 +193,12 @@ fn mcp_tool(addr: &str, session: &str, token: &str, id: u64, name: &str, args: V
 
 #[test]
 fn daemon_serves_http_mcp_and_keeps_jobs_across_restart() {
+    if !ffmpeg_available() {
+        eprintln!(
+            "skipping daemon_serves_http_mcp_and_keeps_jobs_across_restart: ffmpeg/ffprobe not found"
+        );
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let source = root.join("source.mp4");
@@ -478,6 +495,12 @@ fn mcp_stdio_transport_serves_tools_and_exits_cleanly() {
 
 #[test]
 fn external_agent_produces_captioned_vertical_video_with_verified_receipts() {
+    if !ffmpeg_available() {
+        eprintln!(
+            "skipping external_agent_produces_captioned_vertical_video_with_verified_receipts: ffmpeg/ffprobe not found"
+        );
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let source = root.join("horizontal.mp4");
