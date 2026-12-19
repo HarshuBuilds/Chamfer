@@ -269,7 +269,7 @@ fn read_tools_return_compact_data_with_revision() {
         .unwrap()
         .iter()
         .any(|kind| kind == "transform"));
-    assert_eq!(caps.data["tools"].as_array().unwrap().len(), 23);
+    assert_eq!(caps.data["tools"].as_array().unwrap().len(), 29);
     let qc = call_tool(&fx.session, &a, "qc_report", json!({})).unwrap();
     assert_eq!(qc.data["passed"], true);
 }
@@ -953,7 +953,7 @@ fn every_recipe_runs_through_the_op_bus() {
     assert_eq!(timeline.data["tracks"][1]["clip_count"], 1);
     assert_eq!(
         timeline.data["tracks"][1]["clips"][0]["effects"],
-        json!(["audio.gain", "audio.fades"])
+        json!(["audio.duck", "audio.fades"])
     );
     let audio_clip_id = timeline.data["tracks"][1]["clips"][0]["id"]
         .as_str()
@@ -1014,7 +1014,7 @@ fn every_recipe_runs_through_the_op_bus() {
 
     let unknown = call_tool(&fx.session, &a, "recipe_run", json!({"recipe": "nope"})).unwrap_err();
     assert_eq!(unknown.code, "unknown_recipe");
-    assert_eq!(unknown.details["recipes"].as_array().unwrap().len(), 7);
+    assert_eq!(unknown.details["recipes"].as_array().unwrap().len(), 9);
 }
 
 #[test]
