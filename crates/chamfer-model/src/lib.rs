@@ -13,7 +13,9 @@ use std::ops::Deref;
 use thiserror::Error;
 
 /// Current model schema version.
-pub const MODEL_SCHEMA_VERSION: u32 = 1;
+///
+/// Version 2 adds track transitions, track effects, and track mute/solo flags.
+pub const MODEL_SCHEMA_VERSION: u32 = 2;
 
 /// Free-form parameter map for effects, captions, and metadata.
 pub type Params = BTreeMap<String, serde_json::Value>;
@@ -119,6 +121,10 @@ define_id!(
     /// Stable identifier for a caption.
     CaptionId
 );
+define_id!(
+    /// Stable identifier for a track transition.
+    TransitionId
+);
 
 /// Errors from model validation.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -133,6 +139,12 @@ pub enum ModelError {
     DuplicateAssetId(AssetId),
     #[error("duplicate caption id '{0}'")]
     DuplicateCaptionId(CaptionId),
+    #[error("duplicate transition id '{0}' on track '{1}'")]
+    DuplicateTransitionId(TransitionId, TrackId),
+    #[error("transition '{0}' on track '{1}' has invalid timing or kind: {2}")]
+    InvalidTransition(TransitionId, TrackId, String),
+    #[error("duplicate track effect id '{0}' on track '{1}'")]
+    DuplicateTrackEffectId(EffectId, TrackId),
     #[error("duplicate track id '{0}' in sequence '{1}'")]
     DuplicateTrackId(TrackId, SequenceId),
     #[error("duplicate clip id '{0}' on track '{1}'")]
@@ -309,6 +321,49 @@ impl Effect {
     }
 }
 
+/// A transition at an edit point on a track.
+///
+/// `at` is the timeline tick at the cut point. `duration` is the total length of
+/// the transition, shared evenly across the two sides of the cut using clip
+/// handles (source material before/after the cut).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Transition {
+    pub id: TransitionId,
+    /// Transition kind: `crossfade`, `dip_to_black`, `dip_to_white`, `wipe`,
+    /// `slide`, or `zoom`.
+    pub kind: String,
+    pub at: Tick,
+    pub duration: Tick,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub params: Params,
+}
+
+impl Transition {
+    #[must_use]
+    pub fn new(id: TransitionId, kind: impl Into<String>, at: Tick, duration: Tick) -> Self {
+        Self {
+            id,
+            kind: kind.into(),
+            at,
+            duration,
+            enabled: true,
+            params: Params::new(),
+        }
+    }
+
+    /// Timeline range covered by the transition.
+    #[must_use]
+    pub fn range(&self) -> TimeRange {
+        let half = Tick(self.duration.0 / 2);
+        TimeRange {
+            start: self.at.saturating_sub(half),
+            end: self.at.saturating_add(Tick(self.duration.0 - half.0)),
+        }
+    }
+}
+
 /// A clip placed on a track.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Clip {
@@ -376,7 +431,15 @@ pub struct Track {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default)]
     pub clips: Vec<Clip>,
+    #[serde(default)]
+    pub transitions: Vec<Transition>,
+    #[serde(default)]
+    pub effects: Vec<Effect>,
 }
 
 impl Track {
@@ -387,7 +450,11 @@ impl Track {
             name: name.into(),
             kind,
             enabled: true,
+            muted: false,
+            solo: false,
             clips: Vec::new(),
+            transitions: Vec::new(),
+            effects: Vec::new(),
         }
     }
 
@@ -712,6 +779,51 @@ impl Project {
                         track.id.clone(),
                         sequence.id.clone(),
                     ));
+                }
+                let mut transition_ids = BTreeSet::new();
+                for transition in &track.transitions {
+                    if transition.id.is_empty() {
+                        return Err(ModelError::EmptyId("transition"));
+                    }
+                    if !transition_ids.insert(transition.id.clone()) {
+                        return Err(ModelError::DuplicateTransitionId(
+                            transition.id.clone(),
+                            track.id.clone(),
+                        ));
+                    }
+                    if transition.duration <= Tick::ZERO {
+                        return Err(ModelError::InvalidTransition(
+                            transition.id.clone(),
+                            track.id.clone(),
+                            "duration must be positive".into(),
+                        ));
+                    }
+                    if transition.at < Tick::ZERO {
+                        return Err(ModelError::InvalidTransition(
+                            transition.id.clone(),
+                            track.id.clone(),
+                            "time must not be negative".into(),
+                        ));
+                    }
+                    if transition.kind.trim().is_empty() {
+                        return Err(ModelError::InvalidTransition(
+                            transition.id.clone(),
+                            track.id.clone(),
+                            "kind must not be empty".into(),
+                        ));
+                    }
+                }
+                let mut track_effect_ids = BTreeSet::new();
+                for effect in &track.effects {
+                    if effect.id.is_empty() {
+                        return Err(ModelError::EmptyId("effect"));
+                    }
+                    if !track_effect_ids.insert(effect.id.clone()) {
+                        return Err(ModelError::DuplicateTrackEffectId(
+                            effect.id.clone(),
+                            track.id.clone(),
+                        ));
+                    }
                 }
                 for clip in &track.clips {
                     validate_clip(clip, &asset_ids, &track.id, &mut clip_ids)?;
