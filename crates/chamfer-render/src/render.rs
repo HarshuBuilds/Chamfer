@@ -235,11 +235,19 @@ impl FrameRenderer {
                 clip: layer.clip_id.clone(),
                 asset: layer.asset_id.clone(),
             })?;
-        let asset_key = asset.id.to_string();
+        let path = chamfer_audio::resolve_asset_path(&asset.path, self.base_dir.as_deref());
+        if !path.is_file() {
+            return Err(RenderError::MissingMedia {
+                asset: layer.asset_id.clone(),
+                path: path.display().to_string(),
+            });
+        }
+        // Include the resolved path so a relink invalidates cached probes,
+        // decoded frames, and sequential streams for this renderer instance.
+        let asset_key = format!("{}|{}", asset.id, path.display());
         let media = if let Some(media) = self.assets.get(&asset_key) {
             media.clone()
         } else {
-            let path = chamfer_audio::resolve_asset_path(&asset.path, self.base_dir.as_deref());
             let probe = self.backend.probe(&path)?;
             let media = MediaAsset { path, probe };
             self.assets.insert(asset_key.clone(), media.clone());
@@ -258,7 +266,8 @@ impl FrameRenderer {
         let opts = DecodeOpts { target_frame_rate };
         // One sequential cursor per clip: two clips referencing the same asset
         // advance through it independently (e.g. an overlay offset by 400 ms).
-        let stream_key = layer.clip_id.to_string();
+        // The asset key includes the resolved path so relinking restarts it.
+        let stream_key = format!("{}|{}", layer.clip_id, asset_key);
         let image = match self.stream_frame(&stream_key, &media, source_time, &opts)? {
             Some(image) => image,
             None => {

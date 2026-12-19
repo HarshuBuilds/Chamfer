@@ -816,12 +816,36 @@ fn media_bin_ui(app: &mut ChamferApp, ui: &mut Ui) {
             .hint_text("Search media")
             .desired_width(f32::INFINITY),
     );
-    ui.separator();
     let assets = app.doc.project.assets.clone();
     let bundle = app
         .backend
         .as_ref()
         .map(|backend| backend.bundle_path().to_path_buf());
+    let missing_count = assets
+        .iter()
+        .filter(|asset| !asset_exists(asset, bundle.as_deref()))
+        .count();
+    let mut relink_folder_action: Option<String> = None;
+    if missing_count > 0 {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{missing_count} offline"))
+                    .small()
+                    .strong()
+                    .color(theme::DANGER),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut app.media.relink_folder)
+                    .hint_text("Folder with moved media")
+                    .desired_width(120.0),
+            );
+            if ui.small_button("Relink all").clicked() {
+                relink_folder_action = Some(app.media.relink_folder.clone());
+            }
+        });
+    }
+    ui.separator();
     let (video_track, audio_track) = app
         .doc
         .project
@@ -923,6 +947,11 @@ fn media_bin_ui(app: &mut ChamferApp, ui: &mut Ui) {
     if let Some((asset_id, path)) = relink {
         if app.relink_asset(&asset_id, &path) {
             app.media.relink_paths.remove(asset_id.as_str());
+        }
+    }
+    if let Some(folder) = relink_folder_action {
+        if app.relink_missing_in_folder(&folder) > 0 {
+            app.media.relink_folder.clear();
         }
     }
 }

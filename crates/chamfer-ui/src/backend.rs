@@ -270,6 +270,14 @@ impl UiBackend {
 
     /// Relink a missing asset through the op bus.
     pub fn relink_asset(&self, asset_id: &str, new_path: &str) -> Result<Value, UiError> {
+        let new_path = new_path.trim();
+        let resolved = chamfer_audio::resolve_asset_path(new_path, Some(self.bundle_path()));
+        if new_path.is_empty() || !resolved.is_file() {
+            return Err(UiError::new(
+                "not_found",
+                format!("relink path '{}' is not an existing file", new_path),
+            ));
+        }
         let snapshot = self.snapshot();
         let ops = crate::editing::relink_ops(
             &snapshot.project,

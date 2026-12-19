@@ -369,6 +369,7 @@ fn dispatch(
         "op_apply" => tool_op_apply(session, actor, args),
         "undo" => tool_undo(session, actor, args),
         "media_import" => tool_media_import(session, actor, args),
+        "media_relink" => tool_media_relink(session, actor, args),
         "analysis_start" => tool_analysis_start(session, args),
         "analysis_status" => tool_analysis_status(session, args),
         "analysis_cancel" => tool_analysis_cancel(session, args),
@@ -690,12 +691,11 @@ fn tool_media_list(session: &Arc<ProjectSession>) -> Result<Value, ToolError> {
 }
 
 fn asset_path(path: &str, bundle_path: &Path) -> PathBuf {
-    let candidate = Path::new(path);
-    if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        bundle_path.join(candidate)
-    }
+    crate::relink::resolve_asset_path(path, bundle_path)
+}
+
+fn missing_assets_json(missing: &[crate::relink::MissingAssetInfo]) -> Value {
+    json!(missing)
 }
 
 fn compact_probe(probe: &chamfer_media::MediaProbe) -> Value {
@@ -2132,6 +2132,204 @@ fn next_asset_id_from(used: &mut BTreeSet<String>) -> String {
             return candidate;
         }
         next += 1;
+    }
+}
+
+fn tool_media_relink(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let (project, current) = {
+        let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+        (bundle.project().clone(), bundle.revision())
+    };
+    let dry_run = arg_bool(args, "dry_run").unwrap_or(false);
+    let missing = crate::relink::missing_assets(&project, &session.path);
+    if let Some(asset_id) = arg_str(args, "asset_id") {
+        let raw_path = arg_str(args, "path")
+            .or_else(|| arg_str(args, "new_path"))
+            .ok_or_else(|| ToolError::invalid("'path' is required when 'asset_id' is provided"))?;
+        let asset = project
+            .asset(&AssetId::new(&asset_id))
+            .ok_or_else(|| ToolError::not_found(format!("asset '{asset_id}' not found")))?;
+        let checked = actor.check_path(Path::new(&raw_path), &session.path)?;
+        if !checked.is_file() {
+            return Err(ToolError::with_details(
+                "not_found",
+                format!(
+                    "relink path '{}' is not an existing file",
+                    checked.display()
+                ),
+                json!({"asset_id": asset_id, "path": checked.display().to_string()}),
+            ));
+        }
+        if !asset_exists_extension_hint(&checked, asset) {
+            return Err(ToolError::with_details(
+                "invalid_request",
+                format!(
+                    "relink path '{}' does not look like a media file for asset '{}'",
+                    checked.display(),
+                    asset_id
+                ),
+                json!({
+                    "asset_id": asset_id,
+                    "path": checked.display().to_string(),
+                    "kind": asset.kind
+                }),
+            ));
+        }
+        let new_path = checked.display().to_string();
+        let ops = vec![Op::RelinkAsset {
+            asset_id: AssetId::new(&asset_id),
+            path: new_path.clone(),
+        }];
+        if dry_run {
+            return Ok(json!({
+                "applied": false,
+                "dry_run": true,
+                "resolved": [{
+                    "asset_id": asset_id,
+                    "name": asset.name,
+                    "old_path": asset.path,
+                    "new_path": new_path
+                }],
+                "unresolved": [],
+                "missing": missing_assets_json(&missing),
+                "revision": current
+            }));
+        }
+        let (view, verified) = apply_via_bus(
+            session,
+            &actor.name,
+            arg_str(args, "intent").as_deref().or(Some("relink media")),
+            current,
+            ops,
+        )?;
+        let remaining = crate::relink::missing_assets(
+            session
+                .bundle
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .project(),
+            &session.path,
+        );
+        return Ok(json!({
+            "applied": true,
+            "dry_run": false,
+            "resolved": [{
+                "asset_id": asset_id,
+                "name": asset.name,
+                "old_path": asset.path,
+                "new_path": new_path
+            }],
+            "unresolved": [],
+            "missing": missing_assets_json(&remaining),
+            "receipt": view,
+            "verified": verified
+        }));
+    }
+    if let Some(folder) = arg_str(args, "folder").or_else(|| arg_str(args, "dir")) {
+        let recursive = arg_bool(args, "recursive").unwrap_or(true);
+        let checked = actor.check_path(Path::new(&folder), &session.path)?;
+        if !checked.is_dir() {
+            return Err(ToolError::with_details(
+                "not_found",
+                format!("relink folder '{}' is not a directory", checked.display()),
+                json!({"folder": checked.display().to_string()}),
+            ));
+        }
+        let only: Option<Vec<String>> = args.get("asset_ids").and_then(|value| {
+            value.as_array().map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            })
+        });
+        let plan = crate::relink::plan_folder_relink(
+            &project,
+            &session.path,
+            &checked,
+            recursive,
+            only.as_deref(),
+        )
+        .map_err(|err| {
+            ToolError::with_details(
+                "invalid_request",
+                format!("cannot scan relink folder: {err}"),
+                json!({"folder": checked.display().to_string()}),
+            )
+        })?;
+        let ops = crate::relink::relink_matches_to_ops(&plan.resolved);
+        if dry_run || ops.is_empty() {
+            return Ok(json!({
+                "applied": false,
+                "dry_run": dry_run,
+                "folder": checked.display().to_string(),
+                "scanned_files": plan.scanned_files,
+                "resolved": plan.resolved,
+                "unresolved": plan.unresolved,
+                "missing": missing_assets_json(&plan.missing),
+                "revision": current
+            }));
+        }
+        let (view, verified) = apply_via_bus(
+            session,
+            &actor.name,
+            arg_str(args, "intent")
+                .as_deref()
+                .or(Some("relink missing media")),
+            current,
+            ops,
+        )?;
+        let remaining = crate::relink::missing_assets(
+            session
+                .bundle
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .project(),
+            &session.path,
+        );
+        return Ok(json!({
+            "applied": true,
+            "dry_run": false,
+            "folder": checked.display().to_string(),
+            "scanned_files": plan.scanned_files,
+            "resolved": plan.resolved,
+            "unresolved": plan.unresolved,
+            "missing": missing_assets_json(&remaining),
+            "receipt": view,
+            "verified": verified
+        }));
+    }
+    if arg_str(args, "path").is_some() {
+        return Err(ToolError::invalid("'asset_id' is required with 'path'"));
+    }
+    Ok(json!({
+        "applied": false,
+        "dry_run": dry_run,
+        "resolved": [],
+        "unresolved": [],
+        "missing": missing_assets_json(&missing),
+        "revision": current
+    }))
+}
+
+fn asset_exists_extension_hint(path: &Path, asset: &Asset) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match asset.kind {
+        AssetKind::Video => matches!(ext.as_str(), "mp4" | "mov" | "m4v" | "mkv" | "webm"),
+        AssetKind::Audio => matches!(
+            ext.as_str(),
+            "mp4" | "mov" | "wav" | "m4a" | "aac" | "flac" | "mp3"
+        ),
+        AssetKind::Image => matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp"),
+        AssetKind::Unknown => true,
     }
 }
 

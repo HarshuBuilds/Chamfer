@@ -115,6 +115,40 @@ fn base_project() -> chamfer_model::Project {
 }
 
 #[test]
+fn export_reports_offline_media_without_creating_output() {
+    let backend = match FfmpegBackend::discover() {
+        Ok(backend) => backend,
+        Err(err) => {
+            eprintln!("skipping offline export test: {err}");
+            return;
+        }
+    };
+    let project = base_project();
+    let sequence = project.sequence().expect("sequence").clone();
+    let mut renderer = FrameRenderer::new_cpu(Arc::new(backend), None);
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("offline.mp4");
+    let settings = ExportSettings::new(&output);
+    let result = export_mp4(
+        &mut renderer,
+        &project,
+        &sequence,
+        &settings,
+        &AtomicBool::new(false),
+        |_progress| {},
+    );
+    match result {
+        Err(RenderError::MissingMedia { asset, path }) => {
+            assert_eq!(asset.as_str(), "a1");
+            assert!(path.ends_with("a1.mp4"));
+        }
+        other => panic!("expected MissingMedia, got {other:?}"),
+    }
+    assert!(!output.exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn eval_resolves_layers_effects_and_keyframes() {
     let mut project = base_project();
     add_clip_effect(&mut project, "V1", "c1", "opacity", json!({"value": 0.25}));

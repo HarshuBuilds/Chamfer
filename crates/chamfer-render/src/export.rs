@@ -258,6 +258,24 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Err(RenderError::Cancelled);
     }
+    // Offline media must fail clearly before any temp file or encoder starts.
+    for track in &sequence.tracks {
+        for clip in &track.clips {
+            let Some(asset_id) = &clip.asset_id else {
+                continue;
+            };
+            let Some(asset) = project.asset(asset_id) else {
+                continue;
+            };
+            let path = chamfer_audio::resolve_asset_path(&asset.path, renderer.base_dir());
+            if !path.is_file() {
+                return Err(RenderError::MissingMedia {
+                    asset: asset.id.clone(),
+                    path: path.display().to_string(),
+                });
+            }
+        }
+    }
 
     let output_path = settings.output_path.clone();
     if let Some(parent) = output_path.parent() {

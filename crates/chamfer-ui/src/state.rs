@@ -76,6 +76,7 @@ pub struct MediaBinState {
     pub import_path: String,
     pub search: String,
     pub relink_paths: BTreeMap<String, String>,
+    pub relink_folder: String,
 }
 
 /// Caption editor state (bottom Captions tab).
@@ -739,10 +740,77 @@ impl ChamferApp {
         self.submit(&format!("add {asset_id}"), ops)
     }
 
-    /// Relink a missing asset file.
+    /// Relink a missing asset file. The target must be an existing file; the
+    /// project document is never mutated when validation fails.
     pub fn relink_asset(&mut self, asset_id: &AssetId, new_path: &str) -> bool {
+        let new_path = new_path.trim();
+        if new_path.is_empty() {
+            self.last_error = Some("Relink path cannot be empty".to_owned());
+            return false;
+        }
+        if let Some(backend) = &self.backend {
+            let resolved = chamfer_audio::resolve_asset_path(new_path, Some(backend.bundle_path()));
+            if !resolved.is_file() {
+                self.last_error = Some(format!("Relink path '{new_path}' is not an existing file"));
+                return false;
+            }
+        }
         let ops = editing::relink_ops(&self.doc.project, asset_id, new_path);
+        if ops.is_empty() {
+            return false;
+        }
         self.submit(&format!("relink {asset_id}"), ops)
+    }
+
+    /// Relink every offline asset found by file name under `folder` in one
+    /// atomic, undoable batch. Returns the number of assets relinked.
+    pub fn relink_missing_in_folder(&mut self, folder: &str) -> usize {
+        let folder = folder.trim();
+        if folder.is_empty() {
+            self.last_error = Some("Enter a folder containing the moved media".to_owned());
+            return 0;
+        }
+        let Some(backend) = &self.backend else {
+            self.last_error = Some("Open a project before relinking media".to_owned());
+            return 0;
+        };
+        let bundle = backend.bundle_path().to_path_buf();
+        let search_root = chamfer_agent::permissions::resolve_path(Path::new(folder), &bundle);
+        let plan = match chamfer_agent::relink::plan_folder_relink(
+            &self.doc.project,
+            &bundle,
+            &search_root,
+            true,
+            None,
+        ) {
+            Ok(plan) => plan,
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                return 0;
+            }
+        };
+        if plan.resolved.is_empty() {
+            self.last_error = Some(format!(
+                "No matching media files found under '{}' ({} offline asset(s))",
+                search_root.display(),
+                plan.unresolved.len()
+            ));
+            return 0;
+        }
+        let ops = chamfer_agent::relink::relink_matches_to_ops(&plan.resolved);
+        let count = ops.len();
+        if !self.submit(&format!("relink {count} missing media"), ops) {
+            return 0;
+        }
+        if plan.unresolved.is_empty() {
+            self.status = Some(format!("Relinked {count} media file(s)"));
+        } else {
+            self.status = Some(format!(
+                "Relinked {count} media file(s); {} still offline",
+                plan.unresolved.len()
+            ));
+        }
+        count
     }
 
     /// Toggle a track enabled flag.

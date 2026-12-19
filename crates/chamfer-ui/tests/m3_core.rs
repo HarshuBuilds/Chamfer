@@ -1303,3 +1303,87 @@ fn bundle_path_helper_opens_project_for_tests() {
     assert_eq!(app.doc.project.name, "Helper");
     let _ = Arc::new(ProjectSession::open(&bundle).unwrap());
 }
+
+#[test]
+fn relink_ui_rejects_missing_paths_and_relinks_folder_in_one_batch() {
+    let _serial = serial_test();
+    if !ffmpeg_available() {
+        eprintln!("skipping relink UI test: ffmpeg/ffprobe not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("media");
+    std::fs::create_dir_all(&media).unwrap();
+    let first = media.join("first.mp4");
+    let second = media.join("second.mp4");
+    generate_small_video(&first, 320, 180, "1");
+    generate_small_video(&second, 320, 180, "1");
+    let bundle = dir.path().join("Relink.chamfer");
+    let mut app = open_test_app(&bundle, 320, 180);
+    let backend = app.backend.clone().unwrap();
+    backend
+        .import_media(
+            &[first.display().to_string(), second.display().to_string()],
+            "import for relink",
+        )
+        .expect("import");
+    app.refresh_from_bundle();
+    assert_eq!(app.doc.project.assets.len(), 2);
+    let assets = app.doc.project.assets.clone();
+    assert!(app.add_asset_at_playhead(&assets[0].id, &TrackId::new("V1")));
+    assert_eq!(clip_ids(&app).len(), 1);
+
+    // Move all media offline: detection, panel rendering, and validation.
+    let moved = dir.path().join("moved");
+    std::fs::rename(&media, &moved).unwrap();
+    assert!(!chamfer_ui::editing::asset_exists(
+        &app.doc.project.assets[0],
+        Some(backend.bundle_path())
+    ));
+    let edit_revision = app.doc.revision;
+    assert!(!app.relink_asset(&assets[0].id, ""));
+    assert!(!app.relink_asset(
+        &assets[0].id,
+        &moved.join("missing.mp4").display().to_string()
+    ));
+    assert_eq!(app.doc.revision, edit_revision);
+    assert_eq!(app.doc.project.assets[0].path, assets[0].path);
+    assert!(app
+        .last_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("not an existing file"));
+    app.media.relink_folder = moved.display().to_string();
+    let mut ui = HeadlessUi::new(1440.0, 900.0, 1.0);
+    ui.idle(&mut app, 2);
+    assert!(app.panel_rects.contains_key("media_bin"));
+
+    // Folder relink is one atomic, undoable batch for both assets.
+    let relinked = app.relink_missing_in_folder(&moved.display().to_string());
+    assert_eq!(relinked, 2);
+    for asset in &app.doc.project.assets {
+        assert!(chamfer_ui::editing::asset_exists(
+            asset,
+            Some(backend.bundle_path())
+        ));
+    }
+    assert_eq!(clip_ids(&app).len(), 1);
+    assert!(app.undo());
+    assert_eq!(app.doc.project.assets[0].path, assets[0].path);
+    assert_eq!(app.doc.project.assets[1].path, assets[1].path);
+    assert_eq!(
+        app.relink_missing_in_folder(&moved.display().to_string()),
+        2
+    );
+
+    // Relink remains persisted after reopening the bundle.
+    let reopened = open_test_app(&bundle, 320, 180);
+    assert_eq!(reopened.doc.project.assets.len(), 2);
+    assert!(reopened
+        .doc
+        .project
+        .assets
+        .iter()
+        .all(|asset| chamfer_ui::editing::asset_exists(asset, Some(&bundle))));
+    assert_eq!(clip_ids(&reopened).len(), 1);
+}

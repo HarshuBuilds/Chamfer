@@ -34,6 +34,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "op_apply",
     "undo",
     "media_import",
+    "media_relink",
     "analysis_start",
     "analysis_status",
     "analysis_cancel",
@@ -242,6 +243,22 @@ pub fn tool_descriptors() -> Vec<Value> {
                 "path": {"type": "string"},
                 "folder": {"type": "string"},
                 "recursive": {"type": "boolean", "default": true},
+                "intent": {"type": "string"}
+            }
+        }),
+    );
+    push(
+        "media_relink",
+        "List missing media or relink offline assets by explicit path or by scanning a folder for matching file names; dry-run supported.",
+        json!({
+            "type": "object",
+            "properties": {
+                "asset_id": {"type": "string"},
+                "path": {"type": "string"},
+                "folder": {"type": "string"},
+                "recursive": {"type": "boolean", "default": true},
+                "asset_ids": {"type": "array", "items": {"type": "string"}},
+                "dry_run": {"type": "boolean", "default": false},
                 "intent": {"type": "string"}
             }
         }),
