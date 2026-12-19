@@ -394,10 +394,14 @@ pub fn tool_class(tool: &str) -> Option<ToolClass> {
         | "qc_report"
         | "history_list"
         | "presence_get"
-        | "job_status" => ToolClass::Read,
+        | "job_status"
+        | "analysis_status"
+        | "captions_export"
+        | "loudness_get" => ToolClass::Read,
         "op_preview" => ToolClass::Preview,
-        "op_apply" | "undo" | "job_cancel" | "recipe_run" => ToolClass::Write,
-        "render_start" => ToolClass::Render,
+        "op_apply" | "undo" | "job_cancel" | "recipe_run" | "captions_import"
+        | "analysis_cancel" => ToolClass::Write,
+        "render_start" | "render_variants" => ToolClass::Render,
         "analysis_start" => ToolClass::Analysis,
         "media_import" => ToolClass::Media,
         _ => return None,
@@ -421,6 +425,8 @@ pub fn op_tracks(op: &Op) -> Vec<String> {
         | Op::RemoveTransition { track_id, .. }
         | Op::SetTrackEnabled { track_id, .. }
         | Op::SetTrackAudio { track_id, .. } => vec![track_id.to_string()],
+        Op::AddTrack { track } => vec![track.id.to_string()],
+        Op::RemoveTrack { track_id } => vec![track_id.to_string()],
         Op::MoveClip {
             target_track_id, ..
         } => vec![target_track_id.to_string()],
@@ -441,6 +447,7 @@ pub fn is_destructive_op(op: &Op) -> bool {
         | Op::RemoveEffect { .. }
         | Op::RemoveKeyframe { .. }
         | Op::RemoveCaption { .. }
+        | Op::RemoveTrack { .. }
         | Op::RemoveTransition { .. } => true,
         Op::AddClip { overlap, .. } => *overlap != OverlapPolicy::Reject,
         Op::MoveClip { overlap, .. } => *overlap != OverlapPolicy::Reject,
