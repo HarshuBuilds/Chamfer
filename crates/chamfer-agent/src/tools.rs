@@ -364,7 +364,7 @@ fn dispatch(
         "beats_get" => tool_beats_get(session, args),
         "render_frame" => tool_render_frame(session, args),
         "render_contact_sheet" => tool_render_contact_sheet(session, args),
-        "qc_report" => tool_qc_report(session),
+        "qc_report" => tool_qc_report(session, actor, args),
         "op_preview" => tool_op_preview(session, actor, args),
         "op_apply" => tool_op_apply(session, actor, args),
         "undo" => tool_undo(session, actor, args),
@@ -1304,139 +1304,161 @@ fn sheet_json(meta: &ArtifactMeta, columns: u32, cell_width: u32, cell_height: u
 
 // ---------------------------------------------------------------------- QC
 
-fn qc_evaluate(session: &Arc<ProjectSession>, project: &Project) -> Value {
-    let mut findings = Vec::new();
-    let Some(sequence) = project.sequence() else {
-        findings.push(json!({
-            "code": "missing_sequence",
-            "severity": "error",
-            "message": "project has no sequence"
-        }));
-        return json!({
-            "passed": false,
-            "findings": findings,
-            "summary": {"errors": 1, "warnings": 0}
-        });
-    };
-    let duration = sequence_duration(sequence);
-    if duration <= Tick::ZERO {
-        findings.push(json!({
-            "code": "empty_timeline",
-            "severity": "error",
-            "message": "timeline has no clips"
-        }));
+fn qc_config_from_args(args: &Args) -> Result<(chamfer_render::QcConfig, bool, bool), ToolError> {
+    let mut config = chamfer_render::QcConfig::default();
+    let deep = arg_bool(args, "deep").unwrap_or(true);
+    let check_frames = arg_bool(args, "check_frames").unwrap_or(deep);
+    let check_audio = arg_bool(args, "check_audio").unwrap_or(deep);
+    config.analyze_frames = check_frames;
+    config.analyze_audio = check_audio;
+    if let Some(value) = args.get("max_sampled_frames").and_then(Value::as_u64) {
+        config.max_sampled_frames = u32::try_from(value.clamp(1, 2000)).unwrap_or(120);
     }
-    let mut has_video_clip = false;
-    let mut has_audio_clip = false;
-    let mut referenced_assets: BTreeSet<String> = BTreeSet::new();
-    for track in &sequence.tracks {
-        for clip in &track.clips {
-            match track.kind {
-                TrackKind::Video => has_video_clip = true,
-                TrackKind::Audio => has_audio_clip = true,
-                TrackKind::Caption => {}
-            }
-            if let Some(asset_id) = &clip.asset_id {
-                referenced_assets.insert(asset_id.to_string());
-                match project.asset(asset_id) {
-                    None => findings.push(json!({
-                        "code": "missing_asset",
-                        "severity": "error",
-                        "message": format!("clip '{}' references unknown asset '{}'", clip.id, asset_id),
-                        "clip_id": clip.id,
-                        "asset_id": asset_id
-                    })),
-                    Some(asset) => {
-                        let path = asset_path(&asset.path, &session.path);
-                        if !path.is_file() {
-                            findings.push(json!({
-                                "code": "missing_media",
-                                "severity": "error",
-                                "message": format!("media file for asset '{}' is offline: {}", asset.id, path.display()),
-                                "asset_id": asset.id,
-                                "path": path.display().to_string()
-                            }));
-                        }
-                    }
-                }
-            }
+    if let Some(value) = args.get("black_luma_threshold").and_then(Value::as_f64) {
+        config.black_luma_threshold = value as f32;
+    }
+    if let Some(value) = args.get("frozen_diff_threshold").and_then(Value::as_f64) {
+        config.frozen_diff_threshold = value as f32;
+    }
+    if let Some(value) = args.get("silence_db").and_then(Value::as_f64) {
+        config.silence_db = value as f32;
+    }
+    if let Some(value) = args.get("clipping_level").and_then(Value::as_f64) {
+        config.clipping_level = value as f32;
+    }
+    if let Some(value) = args
+        .get("true_peak_db")
+        .or_else(|| args.get("true_peak_ceiling_db"))
+        .and_then(Value::as_f64)
+    {
+        config.true_peak_ceiling_db = value as f32;
+    }
+    if let Some(value) = args.get("target_lufs").and_then(Value::as_f64) {
+        if value.is_finite() {
+            config.target_lufs = Some(value as f32);
         }
     }
-    if !has_video_clip {
-        findings.push(json!({
-            "code": "no_video",
-            "severity": "warning",
-            "message": "timeline has no video clips"
-        }));
+    if let Some(value) = args.get("lufs_tolerance").and_then(Value::as_f64) {
+        config.lufs_tolerance = value as f32;
     }
-    if !has_audio_clip {
-        findings.push(json!({
-            "code": "no_audio",
-            "severity": "warning",
-            "message": "timeline has no audio clips"
-        }));
+    if let Some(value) = args.get("caption_max_cps").and_then(Value::as_f64) {
+        config.caption_max_cps = value as f32;
     }
-    let mut sorted_captions: Vec<&Caption> = project.captions.iter().collect();
-    sorted_captions.sort_by_key(|caption| caption.range.start);
-    for caption in &sorted_captions {
-        let chars = caption.text.chars().count();
-        let seconds = caption.range.duration().get() as f64 / TICKS_PER_SECOND as f64;
-        if seconds > 0.0 {
-            let cps = chars as f64 / seconds;
-            if cps > 25.0 {
-                findings.push(json!({
-                    "code": "caption_reading_speed",
-                    "severity": "warning",
-                    "message": format!("caption '{}' is {:.1} chars/sec (limit 25)", caption.id, cps),
-                    "caption_id": caption.id,
-                    "chars_per_second": (cps * 10.0).round() / 10.0
-                }));
-            }
-        }
-        if chars > 42 {
-            findings.push(json!({
-                "code": "caption_line_length",
-                "severity": "warning",
-                "message": format!("caption '{}' is {chars} chars (limit 42)", caption.id),
-                "caption_id": caption.id,
-                "chars": chars
-            }));
-        }
-        if caption.range.end > duration {
-            findings.push(json!({
-                "code": "caption_outside_timeline",
-                "severity": "warning",
-                "message": format!("caption '{}' ends after the timeline", caption.id),
-                "caption_id": caption.id
-            }));
-        }
+    if let Some(value) = args.get("caption_max_line_chars").and_then(Value::as_u64) {
+        config.caption_max_line_chars = value as usize;
     }
-    for pair in sorted_captions.windows(2) {
-        if pair[0].range.end > pair[1].range.start {
-            findings.push(json!({
-                "code": "caption_overlap",
-                "severity": "warning",
-                "message": format!("captions '{}' and '{}' overlap", pair[0].id, pair[1].id),
-                "caption_ids": [pair[0].id, pair[1].id]
-            }));
-        }
+    if let Some(value) = args
+        .get("caption_safe_margin_fraction")
+        .and_then(Value::as_f64)
+    {
+        config.caption_safe_margin_fraction = value as f32;
     }
-    let errors = findings
-        .iter()
-        .filter(|finding| finding["severity"] == "error")
-        .count();
-    let warnings = findings.len() - errors;
-    json!({
-        "passed": errors == 0,
-        "findings": findings,
-        "summary": {"errors": errors, "warnings": warnings},
-        "duration_ticks": duration.get()
-    })
+    if let Some(value) = args.get("av_drift_tolerance_ms").and_then(Value::as_i64) {
+        config.av_drift_tolerance_ticks = Tick::from_millis(value.max(0)).map_or(0, |t| t.get());
+    }
+    if let Some(value) = args.get("duration_tolerance_ms").and_then(Value::as_i64) {
+        config.duration_tolerance_ticks = Tick::from_millis(value.max(0)).map_or(0, |t| t.get());
+    }
+    Ok((config, check_frames, check_audio))
 }
 
-fn tool_qc_report(session: &Arc<ProjectSession>) -> Result<Value, ToolError> {
-    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
-    Ok(qc_evaluate(session, bundle.project()))
+fn qc_report_for_session(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<(chamfer_render::QcReport, Option<PathBuf>), ToolError> {
+    let (mut config, check_frames, check_audio) = qc_config_from_args(args)?;
+    config.analyze_frames = check_frames;
+    let (project, sequence) = {
+        let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+        (
+            bundle.project().clone(),
+            bundle.project().sequence().cloned(),
+        )
+    };
+    let export_input = arg_str(args, "export").or_else(|| arg_str(args, "path"));
+    let export_path = match export_input {
+        Some(input) => {
+            let path = actor.check_path(Path::new(&input), &session.path)?;
+            if !path.is_file() {
+                return Err(ToolError::with_details(
+                    "not_found",
+                    format!("exported file '{}' does not exist", path.display()),
+                    json!({"path": path.display().to_string()}),
+                ));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    let needs_renderer = config.analyze_frames || check_audio || export_path.is_some();
+    let report = if needs_renderer {
+        let sequence = sequence.ok_or_else(|| ToolError::invalid("project has no sequence"))?;
+        let mut renderer = open_renderer(session)?;
+        chamfer_render::run_qc(
+            &mut renderer,
+            &project,
+            &sequence,
+            export_path.as_deref(),
+            &config,
+            None,
+        )
+        .map_err(|err| ToolError::new("qc_failed", format!("QC failed: {err}")))?
+    } else {
+        let inputs = chamfer_render::QcEvaluation::default();
+        chamfer_render::evaluate_qc(
+            &project,
+            sequence.as_ref(),
+            Some(&session.path),
+            &config,
+            &inputs,
+        )
+    };
+    let write_arg = arg_str(args, "report").or_else(|| arg_str(args, "write"));
+    let report_path = if let Some(input) = write_arg {
+        Some(actor.check_path(Path::new(&input), &session.path)?)
+    } else if arg_bool(args, "write").unwrap_or(false) {
+        Some(session.path.join("logs/qc_report.json"))
+    } else {
+        export_path
+            .as_ref()
+            .map(|path| chamfer_render::default_report_path(path))
+    };
+    if let Some(path) = &report_path {
+        chamfer_render::write_qc_report(path, &report)
+            .map_err(|err| ToolError::new("qc_failed", format!("cannot write QC report: {err}")))?;
+    }
+    Ok((report, report_path))
+}
+
+fn qc_response(
+    report: &chamfer_render::QcReport,
+    report_path: Option<&Path>,
+) -> Result<Value, ToolError> {
+    let mut value = serde_json::to_value(report)
+        .map_err(|err| ToolError::internal(format!("cannot serialize QC report: {err}")))?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "report_path".into(),
+            report_path.map_or(Value::Null, |path| {
+                Value::String(path.display().to_string())
+            }),
+        );
+        object.insert(
+            "human_summary".into(),
+            Value::String(chamfer_render::human_summary(report)),
+        );
+    }
+    Ok(value)
+}
+
+fn tool_qc_report(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let (report, report_path) = qc_report_for_session(session, actor, args)?;
+    qc_response(&report, report_path.as_deref())
 }
 
 // -------------------------------------------------------------- write tools
@@ -3355,6 +3377,7 @@ fn tool_render_variants(
             keep_audio_wav: false,
             target_lufs,
             true_peak_db,
+            ..ExportSettings::new(output.clone())
         };
         let job_id = job.id.clone();
         let session_clone = session.clone();
@@ -3540,6 +3563,12 @@ fn handle_render_start(
         "progress": 0.0,
         "output": job.output
     }));
+    let qc = arg_bool(args, "qc").unwrap_or(true);
+    let qc_config = chamfer_render::QcConfig {
+        target_lufs,
+        true_peak_ceiling_db: true_peak_db,
+        ..chamfer_render::QcConfig::default()
+    };
     let settings = ExportSettings {
         output_path: output.clone(),
         crf,
@@ -3548,6 +3577,9 @@ fn handle_render_start(
         keep_audio_wav: false,
         target_lufs,
         true_peak_db,
+        qc,
+        qc_report_path: None,
+        qc_config,
     };
     let job_id = job.id.clone();
     let session_clone = session.clone();
@@ -3657,7 +3689,9 @@ fn run_render_job(
                 "integrated_lufs": result.integrated_lufs,
                 "true_peak_db": result.true_peak_db,
                 "loudness_before_lufs": result.loudness_before_lufs,
-                "loudness_gain_db": result.loudness_gain_db
+                "loudness_gain_db": result.loudness_gain_db,
+                "qc": result.qc.brief(),
+                "qc_report": result.qc_report_path.display().to_string()
             }));
             job.output = result.output_path.display().to_string();
         }
@@ -3904,13 +3938,7 @@ fn tool_recipe_run(
     let mut render_job = Value::Null;
     let mut variants = Value::Null;
     if plan.qc {
-        let project_now = session
-            .bundle
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .project()
-            .clone();
-        let report = qc_evaluate(session, &project_now);
+        let report = tool_qc_report(session, actor, &Args::new())?;
         qc = report.clone();
         if let Some(render_args) = &plan.render_args {
             if report["passed"].as_bool() != Some(true) && arg_bool(args, "force") != Some(true) {
