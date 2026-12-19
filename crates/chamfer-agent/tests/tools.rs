@@ -129,6 +129,17 @@ fn add_clip(
     out.revision
 }
 
+/// Render-backed tests skip on machines without FFmpeg (same policy as the
+/// M1 CLI/media tests); CI installs FFmpeg so they always run there.
+fn ffmpeg_available() -> bool {
+    ["ffmpeg", "ffprobe"].iter().all(|tool| {
+        Command::new(tool)
+            .arg("-version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    })
+}
+
 fn generate_video(path: &Path, width: u32, height: u32, seconds: &str) {
     let status = Command::new("ffmpeg")
         .args([
@@ -506,6 +517,10 @@ fn op_apply_undo_receipts_and_readback_verification() {
 
 #[test]
 fn media_import_goes_through_op_bus() {
+    if !ffmpeg_available() {
+        eprintln!("skipping media_import_goes_through_op_bus: ffmpeg/ffprobe not found");
+        return;
+    }
     let fx = fixture("Import", 180, 320);
     let mut a = actor(PermissionMode::Autopilot);
     a.allowlist = vec![fx.dir.clone()];
@@ -557,6 +572,12 @@ fn media_import_goes_through_op_bus() {
 
 #[test]
 fn frame_and_contact_sheet_tools_are_bounded_and_cached() {
+    if !ffmpeg_available() {
+        eprintln!(
+            "skipping frame_and_contact_sheet_tools_are_bounded_and_cached: ffmpeg/ffprobe not found"
+        );
+        return;
+    }
     let fx = fixture("Frames", 180, 320);
     let a = actor(PermissionMode::Autopilot);
     generate_video(&fx.dir.join("clip.mp4"), 180, 320, "1");
@@ -671,6 +692,12 @@ fn frame_and_contact_sheet_tools_are_bounded_and_cached() {
 
 #[test]
 fn render_jobs_run_to_completion_and_can_be_cancelled() {
+    if !ffmpeg_available() {
+        eprintln!(
+            "skipping render_jobs_run_to_completion_and_can_be_cancelled: ffmpeg/ffprobe not found"
+        );
+        return;
+    }
     let fx = fixture("Renders", 180, 320);
     let a = actor(PermissionMode::Autopilot);
     generate_video(&fx.dir.join("clip.mp4"), 180, 320, "1");
@@ -957,29 +984,33 @@ fn every_recipe_runs_through_the_op_bus() {
     assert_eq!(empty.details["qc"]["passed"], false);
 
     // qc-deliver on a valid small project runs QC and queues an export job.
-    generate_video(&fx.dir.join("clip.mp4"), 180, 320, "1");
-    let source = fx.dir.join("clip.mp4");
-    add_asset(
-        &fx.session,
-        &a,
-        video_asset("asset-1", &source, 1, 180, 320),
-    );
-    add_clip(&fx.session, &a, "V1", "clip-1", "asset-1", 0, 1, 0);
-    let deliver = call_tool(
-        &fx.session,
-        &a,
-        "recipe_run",
-        json!({"recipe": "qc-deliver", "options": {"output": fx.dir.join("deliver.mp4").display().to_string()}}),
-    )
-    .unwrap();
-    assert_eq!(deliver.data["qc"]["passed"], true);
-    let job_id = deliver.data["render_job"]["job_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let job = wait_for_job(&fx.session, &a, &job_id);
-    assert_eq!(job["status"], "done", "job: {job}");
-    assert!(fx.dir.join("deliver.mp4").is_file());
+    if ffmpeg_available() {
+        generate_video(&fx.dir.join("clip.mp4"), 180, 320, "1");
+        let source = fx.dir.join("clip.mp4");
+        add_asset(
+            &fx.session,
+            &a,
+            video_asset("asset-1", &source, 1, 180, 320),
+        );
+        add_clip(&fx.session, &a, "V1", "clip-1", "asset-1", 0, 1, 0);
+        let deliver = call_tool(
+            &fx.session,
+            &a,
+            "recipe_run",
+            json!({"recipe": "qc-deliver", "options": {"output": fx.dir.join("deliver.mp4").display().to_string()}}),
+        )
+        .unwrap();
+        assert_eq!(deliver.data["qc"]["passed"], true);
+        let job_id = deliver.data["render_job"]["job_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let job = wait_for_job(&fx.session, &a, &job_id);
+        assert_eq!(job["status"], "done", "job: {job}");
+        assert!(fx.dir.join("deliver.mp4").is_file());
+    } else {
+        eprintln!("skipping qc-deliver render check: ffmpeg/ffprobe not found");
+    }
 
     let unknown = call_tool(&fx.session, &a, "recipe_run", json!({"recipe": "nope"})).unwrap_err();
     assert_eq!(unknown.code, "unknown_recipe");
