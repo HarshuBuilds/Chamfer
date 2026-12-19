@@ -244,7 +244,7 @@ fn daemon_serves_http_mcp_and_keeps_jobs_across_restart() {
         Some(token),
         Some(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})),
     );
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 23);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 29);
 
     let imported = mcp_tool(
         &addr,
@@ -470,17 +470,17 @@ fn mcp_stdio_transport_serves_tools_and_exits_cleanly() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 23);
+    assert_eq!(names.len(), 29);
     assert!(names.contains(&"recipe_run"));
     let prompts = client.request("prompts/list", json!({}));
-    assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 7);
+    assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 9);
 
     let summary = client.tool("project_summary", json!({}));
     assert_eq!(summary["data"]["project"]["name"], "Chamfer Project");
     assert_eq!(summary["data"]["sequence"]["width"], 180);
     assert_eq!(summary["revision"], 0);
     let capabilities = client.tool("capabilities", json!({}));
-    assert_eq!(capabilities["data"]["recipes"].as_array().unwrap().len(), 7);
+    assert_eq!(capabilities["data"]["recipes"].as_array().unwrap().len(), 9);
     let error = client.request(
         "tools/call",
         json!({"name": "recipe_run", "arguments": {"recipe": "missing"}}),
