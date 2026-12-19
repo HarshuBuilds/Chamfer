@@ -25,7 +25,7 @@ _none_
 3. M2-03 — Implement analysis read tools: `transcript_get`, `scenes_get`, `beats_get`
 
 ### Handoff
-- **M1 complete** on branch `deepai-code/m1-render-core` (uncommitted worktree on top of `deepai-code/complete-m0-milestone`): all 13 tasks Done; `plan.md` untouched; PR to `main` pending approval to commit and push.
+- **M1 complete** on branch `deepai-code/m1-render-core`, pushed and PR **#3** opened against `master` (https://github.com/HarshuBuilds/Chamfer/pull/3): all 13 tasks Done in 70 one-file commits (`d5de111..b38994b`); `plan.md` untouched; awaiting human review/merge (use merge commit or rebase, not squash).
 - M1-01..M1-04 `chamfer-media`: FFmpeg/ffprobe sidecar discovery + exact probe parsing, RGBA decode with rotation/VFR normalization, 48 kHz stereo float audio decode, content-hash keyed 540p all-intra proxy/thumbnail/waveform artifacts, background decode service with read-ahead, stale-seek cancellation, and LRU frame cache; `concat_segments` added for chunked export.
 - M1-05..M1-08 `chamfer-compositor`: wgpu 31 backend (`RGBA16F` linear targets, sRGB output, transforms/crop/opacity/alpha) plus deterministic CPU reference; effects brightness/contrast/saturation, blur, sharpen, vignette, grain, 3D LUT; cosmic-text captions with bundled Roboto fonts and title/outline/shadow/karaoke presets with word highlight; transitions crossfade, dip to black/white, wipe, slide, zoom with clip handles; 19 committed golden PNGs under `tests/golden/compositor/`.
 - M1-09 `chamfer-audio`: offline 48 kHz stereo mix (`audio.gain`, `audio.pan`, `audio.fades`, per-track mute/solo/gain/pan and effects, per-track buses, static -1 dBFS limiter, float WAV reader/writer); tested against analytic expectations and an FFmpeg tone/loudness oracle.
@@ -34,7 +34,7 @@ _none_
 - Schema and decisions: model schema v2 adds track transitions/effects/muted/solo and ops `AddTransition`, `RemoveTransition`, `SetTrackAudio` with store migration (ADR-010); renderer uses wgpu plus CPU reference (ADR-011); bundled Roboto fonts (ADR-012, listed in `docs/provenance.md`).
 - Verification (2026-12-19, Rust 1.99.1, cargo-deny 0.22.3, ffmpeg/ffprobe 9.1): `cargo fmt --all -- --check` PASS; `cargo clippy --workspace --all-targets -- -D warnings` PASS; `cargo test --workspace` PASS — 92 tests (time 13, model 8, ops 16 + 2 property, store 8 + 3 forced-kill, cli 2 + 5 integration + 2 M1 + 4 OTIO, e2e 1, media 9, compositor 7, audio 6, render 6); `cargo deny check` PASS; `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\demo-m1.ps1 -SkipBuild` PASS (exit 0, release binary); progress validator PASS.
 - Environment: `pwsh` is not installed; use `powershell -NoProfile -File scripts\progress.ps1` (Windows PowerShell 5.1). Demo script builds/uses `target\release\chamfer.exe` (debug builds take ~2x longer for 1080p export). Generated demo media lives in gitignored `target/m1-gate-demo`.
-- Next action: after user approval, commit the M1 work on `deepai-code/m1-render-core`, push, and open the PR to `main`; then start M2-01 by claiming it in `PROGRESS.md` after reading ROADMAP M2 and DECISIONS.
+- Next action: review and merge PR #3 into `master`; then start M2-01 by claiming it in `PROGRESS.md` after reading ROADMAP M2 and DECISIONS.
 
 ## Milestones
 
@@ -208,4 +208,5 @@ Append one row per work session. Do not edit or delete older rows.
 | 2026-12-19 | Lead agent | M0-10: added OTIO exporter, validator/parser, and committed fixture round-trip test | 6e974a7 | M0-11 |
 | 2026-12-19 | Lead agent | M0-11: added end-to-end CLI binary scenario test covering 3 clips, split/trim, undo/redo, kill/reopen, OTIO | c6410e9 | M0-12 |
 | 2026-12-19 | Lead agent | M0-12 + M0 gate passed: demo script/transcript (3-clip cut, undo/redo, crash replay, OTIO export), README/CONTRIBUTING updated; fmt, clippy, 62 workspace tests, cargo-deny, progress validator all PASS | pending | M1-01 |
-| 2026-12-19 | Lead agent | M1-01..M1-13 + M1 gate passed: media pipeline, compositor (wgpu+CPU), text/transitions, offline audio mix, single evaluator, MP4 export/preview/contact sheet, CLI commands, golden/audio-oracle tests, demo script and transcript; fmt, clippy, 92 workspace tests, cargo-deny, progress validator all PASS | pending | M2-01 |
+| 2026-12-19 | Lead agent | M1-01..M1-13 + M1 gate passed: media pipeline, compositor (wgpu+CPU), text/transitions, offline audio mix, single evaluator, MP4 export/preview/contact sheet, CLI commands, golden/audio-oracle tests, demo script and transcript; fmt, clippy, 92 workspace tests, cargo-deny, progress validator all PASS | d5de111..b38994b | M2-01 |
+| 2026-12-19 | Lead agent | Committed M1 work as 70 one-file commits (`d5de111..b38994b`), added golden PNG tracking exception and Roboto license file, pushed `deepai-code/m1-render-core`, opened PR #3 to `master`; check_commits 70/70 PASS, gates rerun PASS | d5de111..b38994b, PR #3 | M2-01 |
