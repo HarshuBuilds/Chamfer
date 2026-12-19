@@ -23,6 +23,8 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 | [010](#adr-010--model-schema-v2-for-track-transitions-effects-and-audio-flags) | Model schema v2 for track transitions, effects, and audio flags | Accepted | 2026-12-18 |
 | [011](#adr-011--wgpu-compositor-with-deterministic-cpu-reference-backend) | wgpu compositor with deterministic CPU reference backend | Accepted | 2026-12-18 |
 | [012](#adr-012--bundled-roboto-fonts-for-deterministic-captions) | Bundled Roboto fonts for deterministic captions | Accepted | 2026-12-18 |
+| [013](#adr-013--axum-http--websocket-server-and-hand-written-json-rpc-mcp-transports) | axum HTTP + WebSocket server and hand-written JSON-RPC MCP transports | Accepted | 2026-12-19 |
+| [014](#adr-014--actor-tokens-permissions-audit-log-and-sqlite-jobindex-stores) | Actor tokens, permissions, audit log, and SQLite job/index stores | Accepted | 2026-12-19 |
 
 ---
 
@@ -167,6 +169,30 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 **Decision.** Bundle Roboto Regular and Roboto Bold (`Roboto-Regular.ttf`, `Roboto-Bold.ttf`, Apache-2.0) under `tests/fixtures/fonts/` with the license text, and embed them in the renderer with `include_bytes!`. `TextRenderer::with_font_data` loads these fonts so caption rasterization, karaoke word highlight, outline, and shadow presets are deterministic across machines. The license notice is recorded in `docs/provenance.md`.
 
 **Consequences.** Captions render identically everywhere without requiring installed fonts. The binary carries two font files (about 350 KB). New fonts can still be loaded via `load_font_file`, but golden tests stay on the bundled set.
+
+---
+
+## ADR-013 — axum HTTP + WebSocket server and hand-written JSON-RPC MCP transports
+
+**Status:** Accepted · 2026-12-19
+
+**Context.** M2 needs an authenticated HTTP/WebSocket server (`chamfer-server`), an MCP server over both stdio and streamable HTTP (`chamfer-agent::mcp`), and a headless daemon (`chamferd`) that serves both. The engine is synchronous Rust; the server needs async I/O, WebSocket upgrades, and graceful task handling.
+
+**Decision.** Add `axum 0.8` (with the `ws` feature) and `tokio 1` to the workspace. `chamfer-server` exposes `GET /health`, `GET /v1/projects`, `POST /v1/projects/open`, `POST /v1/projects/{project}/tools/{tool}`, `POST /v1/projects/{project}/mcp`, `GET /v1/projects/{project}/ws`, `GET /v1/admin/actors`, and `POST /v1/admin/revoke`. MCP is implemented directly as JSON-RPC 2.0 (initialize, ping, tools/list, tools/call, resources/list, prompts/list) over newline-delimited stdio and HTTP POST; tools are exposed with compact JSON text content and inline base64 PNG for frame inspection calls. Render work runs on worker threads so async handlers never block.
+
+**Consequences.** `chamferd` is the single headless entry point (`--mcp-stdio` or HTTP bind with `--actor name:mode:token[:allowlist]`). MCP stays dependency-light and shares the exact permission, audit, and op-bus code path as HTTP because both call `chamfer_agent::call_tool`. Streamable HTTP MCP returns `202 Accepted` for notifications and supports JSON-RPC batches.
+
+---
+
+## ADR-014 — Actor tokens, permissions, audit log, and SQLite job/index stores
+
+**Status:** Accepted · 2026-12-19
+
+**Context.** Agents need scoped, revocable access with attribution and a kill switch; render jobs must survive daemon restart; analysis reads (`transcript_get`, `scenes_get`, `beats_get`) need stored fixture data in M2 before real analysis lands in M4.
+
+**Decision.** Bearer tokens map to `ActorConfig { name, mode, scopes, allowlist, tracks, sequence, ... }`. Modes are `read_only`, `suggest`, `edit`, and `autopilot`. Suggestions return proposals instead of mutating; destructive ops in `edit` mode return `confirmation_required` with a deterministic `confirm-<hash>` token; `read_only` denies all non-read tools; scopes restrict tool classes; folder allowlists canonicalize paths; `POST /v1/admin/revoke` flips a token into `killed`. Every tool call is appended to `logs/audit.jsonl` inside the project bundle with actor, tool, outcome, revision, and error code. Durable render jobs live in `jobs.sqlite` inside the bundle (`rusqlite`, bundled SQLite); on reopen, queued/running jobs become `interrupted`. The analysis index is `index.sqlite` in the bundle (`chamfer-index`), and `chamfer-index` provides deterministic analysis fixtures plus `analyze_kind`. Frame and contact-sheet PNGs are cached under `cache/frames/<key>.png` and `cache/sheets/<key>.png` with bounded LRU pruning.
+
+**Consequences.** No side-door mutations: `op_apply`, `undo`, `media_import`, `recipe_run`, and all write flows go through `Bundle::apply`/`undo`; receipts re-open the bundle from disk to compute `verified`. Tokens never appear in admin listings. The bundled SQLite build adds no system dependency. Real transcription/beat/silence analysis in M4 can replace the fixture payloads without changing tool schemas.
 
 ---
 
