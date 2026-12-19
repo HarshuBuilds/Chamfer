@@ -652,6 +652,25 @@ fn timeline_ui(app: &mut ChamferApp, ui: &mut Ui) {
         }
     }
 
+    // Scene cut markers from stored scene analysis.
+    for tick in &app.timeline.scene_markers {
+        let x = tick_to_x(Tick(*tick));
+        if x >= timeline_left - 0.5 && x <= canvas.right() {
+            painter.line_segment(
+                [Pos2::new(x, canvas.top()), Pos2::new(x, canvas.bottom())],
+                Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.6)),
+            );
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(x - 3.0, canvas.top() + RULER_HEIGHT - 5.0),
+                    Vec2::new(6.0, 5.0),
+                ),
+                CornerRadius::same(1),
+                theme::ACCENT,
+            );
+        }
+    }
+
     // Small drag preview label.
     if let Some(drag) = &app.timeline.drag {
         let delta = drag.tick_delta(px_per_second);
