@@ -25,6 +25,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/HarshuBuilds/Chamfer"
 
 [workspace.dependencies]
+axum = { version = "0.8", features = ["ws"] }
 chamfer-time = { path = "crates/chamfer-time" }
 chamfer-model = { path = "crates/chamfer-model" }
 chamfer-ops = { path = "crates/chamfer-ops" }
@@ -38,3 +39,5 @@ chamfer-agent = { path = "crates/chamfer-agent" }
 chamfer-server = { path = "crates/chamfer-server" }
 chamfer-ui = { path = "crates/chamfer-ui" }
 chamfer-cli = { path = "crates/chamfer-cli" }
+rusqlite = { version = "0.44", features = ["bundled"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "io-util", "io-std", "time", "process"] }

@@ -1,0 +1,560 @@
+//! MCP server (JSON-RPC 2.0) over stdio and streamable HTTP.
+//!
+//! Supports `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`,
+//! and `prompts/list` (one prompt per built-in recipe). Every tool call goes
+//! through the same permission, audit, and op-bus path as the HTTP API.
+
+use crate::permissions::ActorConfig;
+use crate::session::ProjectSession;
+use crate::tools::call_tool;
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::sync::Arc;
+
+/// Protocol version returned when the client does not request one.
+pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// All v1 tools exposed over MCP, HTTP, and WebSocket control.
+pub const TOOL_NAMES: &[&str] = &[
+    "capabilities",
+    "project_summary",
+    "timeline_get",
+    "clip_get",
+    "media_list",
+    "media_probe",
+    "transcript_get",
+    "scenes_get",
+    "beats_get",
+    "render_frame",
+    "render_contact_sheet",
+    "qc_report",
+    "history_list",
+    "presence_get",
+    "op_preview",
+    "op_apply",
+    "undo",
+    "media_import",
+    "analysis_start",
+    "render_start",
+    "job_status",
+    "job_cancel",
+    "recipe_run",
+];
+
+fn empty_schema() -> Value {
+    json!({"type": "object", "properties": {}})
+}
+
+/// Compact JSON Schemas for the v1 tool set.
+#[must_use]
+pub fn tool_descriptors() -> Vec<Value> {
+    let mut tools = Vec::new();
+    let mut push = |name: &str, description: &str, schema: Value| {
+        tools.push(json!({"name": name, "description": description, "inputSchema": schema}));
+    };
+    push(
+        "capabilities",
+        "Supported formats, effects, transitions, limits, recipes, and permission modes.",
+        empty_schema(),
+    );
+    push(
+        "project_summary",
+        "Compact project summary: name, sequence, tracks, counts, duration, revision.",
+        empty_schema(),
+    );
+    push(
+        "timeline_get",
+        "Compact clips, transitions, and captions for a time range or track filter.",
+        json!({
+            "type": "object",
+            "properties": {
+                "start_ticks": {"type": "integer"},
+                "end_ticks": {"type": "integer"},
+                "start": {"type": ["integer", "string"]},
+                "end": {"type": ["integer", "string"]},
+                "tracks": {"type": "array", "items": {"type": "string"}},
+                "detail": {"type": "string", "enum": ["compact", "full"], "default": "compact"}
+            }
+        }),
+    );
+    push(
+        "clip_get",
+        "Full clip details including effects, params, and keyframes.",
+        json!({
+            "type": "object",
+            "properties": {"clip_id": {"type": "string"}},
+            "required": ["clip_id"]
+        }),
+    );
+    push(
+        "media_list",
+        "Imported assets with metadata, existence, and analysis status.",
+        empty_schema(),
+    );
+    push(
+        "media_probe",
+        "Probe a file path without importing it, or inspect a registered asset.",
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "asset_id": {"type": "string"}
+            }
+        }),
+    );
+    push(
+        "transcript_get",
+        "Word-timed transcript for one asset (or all indexed assets), optional word query.",
+        json!({
+            "type": "object",
+            "properties": {
+                "asset_id": {"type": "string"},
+                "query": {"type": "string"}
+            }
+        }),
+    );
+    push(
+        "scenes_get",
+        "Scene cut times for one asset (or all indexed assets).",
+        json!({
+            "type": "object",
+            "properties": {"asset_id": {"type": "string"}}
+        }),
+    );
+    push(
+        "beats_get",
+        "BPM, beat grid, and downbeats for one asset (or all indexed assets).",
+        json!({
+            "type": "object",
+            "properties": {"asset_id": {"type": "string"}}
+        }),
+    );
+    push(
+        "render_frame",
+        "Render one bounded preview PNG frame at a timeline time (cached).",
+        json!({
+            "type": "object",
+            "properties": {
+                "time_ticks": {"type": ["integer", "string"]},
+                "time": {"type": ["integer", "string"]},
+                "width": {"type": "integer"},
+                "height": {"type": "integer"}
+            },
+            "required": ["time_ticks"]
+        }),
+    );
+    push(
+        "render_contact_sheet",
+        "Render a bounded grid of preview PNG frames (cached).",
+        json!({
+            "type": "object",
+            "properties": {
+                "times_ticks": {"type": "array", "items": {"type": ["integer", "string"]}},
+                "count": {"type": "integer"},
+                "columns": {"type": "integer"},
+                "cell_width": {"type": "integer"},
+                "cell_height": {"type": "integer"}
+            }
+        }),
+    );
+    push(
+        "qc_report",
+        "Current QC findings: missing media, empty timeline, caption speed/length/overlap.",
+        empty_schema(),
+    );
+    push(
+        "history_list",
+        "Recent committed batches with revision, action, summary, and actor.",
+        json!({
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "default": 20}}
+        }),
+    );
+    push(
+        "presence_get",
+        "Connected actors with playhead, selection, and mode.",
+        empty_schema(),
+    );
+    push(
+        "op_preview",
+        "Dry-run a typed op batch: projected diff, warnings, dirty ranges, estimated frames.",
+        json!({
+            "type": "object",
+            "properties": {
+                "base_revision": {"type": "integer"},
+                "ops": {"type": "array", "items": {"type": "object"}},
+                "intent": {"type": "string"}
+            },
+            "required": ["ops"]
+        }),
+    );
+    push(
+        "op_apply",
+        "Apply an atomic typed op batch through the op bus and return a verified receipt.",
+        json!({
+            "type": "object",
+            "properties": {
+                "base_revision": {"type": "integer"},
+                "ops": {"type": "array", "items": {"type": "object"}},
+                "intent": {"type": "string"},
+                "confirm": {"type": ["boolean", "string"]}
+            },
+            "required": ["base_revision", "ops"]
+        }),
+    );
+    push(
+        "undo",
+        "Undo the latest committed batch and return a verified receipt.",
+        json!({
+            "type": "object",
+            "properties": {"base_revision": {"type": "integer"}}
+        }),
+    );
+    push(
+        "media_import",
+        "Import media files or folders inside the allowlist; registers assets via ops.",
+        json!({
+            "type": "object",
+            "properties": {
+                "paths": {"type": "array", "items": {"type": "string"}},
+                "path": {"type": "string"},
+                "folder": {"type": "string"},
+                "recursive": {"type": "boolean", "default": true},
+                "intent": {"type": "string"}
+            }
+        }),
+    );
+    push(
+        "analysis_start",
+        "Run deterministic analysis (transcript, scenes, beats, silence) and store it in the index.",
+        json!({
+            "type": "object",
+            "properties": {
+                "asset_id": {"type": "string"},
+                "kinds": {"type": "array", "items": {"type": "string"}},
+                "payload": {"type": ["object", "string"]},
+                "text": {"type": "string"}
+            }
+        }),
+    );
+    push(
+        "render_start",
+        "Start a durable MP4 render job and return its job id.",
+        json!({
+            "type": "object",
+            "properties": {
+                "output": {"type": "string"},
+                "crf": {"type": "integer"},
+                "start_ticks": {"type": ["integer", "string"]},
+                "end_ticks": {"type": ["integer", "string"]},
+                "chunk_frames": {"type": "integer"},
+                "preset": {"type": "string"}
+            },
+            "required": ["output"]
+        }),
+    );
+    push(
+        "job_status",
+        "Get one durable render job by id, or list all jobs.",
+        json!({
+            "type": "object",
+            "properties": {"job_id": {"type": "string"}}
+        }),
+    );
+    push(
+        "job_cancel",
+        "Cancel a queued or running render job.",
+        json!({
+            "type": "object",
+            "properties": {"job_id": {"type": "string"}},
+            "required": ["job_id"]
+        }),
+    );
+    push(
+        "recipe_run",
+        "Run a built-in skill recipe through the op bus (rough-cut, silence-cut, caption, vertical-reframe, beat-sync, music-duck, qc-deliver).",
+        json!({
+            "type": "object",
+            "properties": {
+                "recipe": {"type": "string"},
+                "options": {"type": "object"},
+                "force": {"type": "boolean"}
+            },
+            "required": ["recipe"]
+        }),
+    );
+    tools
+}
+
+/// MCP server bound to one project session and one actor.
+pub struct McpServer {
+    pub session: Arc<ProjectSession>,
+    pub actor: ActorConfig,
+}
+
+impl McpServer {
+    #[must_use]
+    pub fn new(session: Arc<ProjectSession>, actor: ActorConfig) -> Self {
+        Self { session, actor }
+    }
+
+    /// Handle one JSON-RPC request. Returns `None` for notifications.
+    #[must_use]
+    pub fn handle(&self, request: &Value) -> Option<Value> {
+        let id = request.get("id").cloned()?;
+        let Some(method) = request.get("method").and_then(Value::as_str) else {
+            return Some(jsonrpc_error(id, -32600, "invalid request: missing method"));
+        };
+        let params = request.get("params").cloned().unwrap_or(Value::Null);
+        match method {
+            "initialize" => {
+                let requested = params
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or(MCP_PROTOCOL_VERSION);
+                let version = if requested == "2025-06-18" {
+                    requested
+                } else {
+                    MCP_PROTOCOL_VERSION
+                };
+                Some(jsonrpc_result(
+                    id,
+                    json!({
+                        "protocolVersion": version,
+                        "capabilities": {
+                            "tools": {"listChanged": false},
+                            "resources": {},
+                            "prompts": {}
+                        },
+                        "serverInfo": {
+                            "name": "chamfer",
+                            "version": env!("CARGO_PKG_VERSION")
+                        }
+                    }),
+                ))
+            }
+            "ping" => Some(jsonrpc_result(id, json!({}))),
+            "tools/list" => Some(jsonrpc_result(id, json!({"tools": tool_descriptors()}))),
+            "tools/call" => Some(self.handle_tool_call(id, &params)),
+            "resources/list" => Some(jsonrpc_result(
+                id,
+                json!({"resources": resource_descriptors()}),
+            )),
+            "prompts/list" => Some(jsonrpc_result(id, json!({"prompts": prompt_descriptors()}))),
+            other => Some(jsonrpc_error(
+                id,
+                -32601,
+                &format!("method '{other}' not found"),
+            )),
+        }
+    }
+
+    fn handle_tool_call(&self, id: Value, params: &Value) -> Value {
+        let Some(name) = params.get("name").and_then(Value::as_str) else {
+            return jsonrpc_error(id, -32602, "tools/call requires params.name");
+        };
+        let arguments = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        match call_tool(&self.session, &self.actor, name, arguments.clone()) {
+            Ok(output) => {
+                let envelope = output.to_json();
+                let mut content = vec![json!({
+                    "type": "text",
+                    "text": envelope.to_string()
+                })];
+                if matches!(name, "render_frame" | "render_contact_sheet") {
+                    if let Some(path) = output.data.get("path").and_then(Value::as_str) {
+                        let inline = arguments
+                            .get("inline_image")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        if inline {
+                            if let Ok(bytes) = std::fs::read(path) {
+                                if bytes.len() <= 8 * 1024 * 1024 {
+                                    content.push(json!({
+                                        "type": "image",
+                                        "data": base64_encode(&bytes),
+                                        "mimeType": "image/png"
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
+                jsonrpc_result(id, json!({"content": content, "isError": false}))
+            }
+            Err(err) => {
+                let error = json!({
+                    "ok": false,
+                    "tool": name,
+                    "error": err.to_json()
+                });
+                jsonrpc_result(
+                    id,
+                    json!({
+                        "content": [{"type": "text", "text": error.to_string()}],
+                        "isError": true
+                    }),
+                )
+            }
+        }
+    }
+}
+
+fn resource_descriptors() -> Vec<Value> {
+    vec![
+        json!({
+            "uri": "chamfer://project/summary",
+            "name": "project_summary",
+            "description": "Compact project summary; read with the project_summary tool",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uri": "chamfer://project/timeline",
+            "name": "timeline",
+            "description": "Current timeline; read with the timeline_get tool",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uri": "chamfer://project/capabilities",
+            "name": "capabilities",
+            "description": "Supported ops, effects, and recipes; read with the capabilities tool",
+            "mimeType": "application/json"
+        }),
+    ]
+}
+
+fn recipe_description(name: &str) -> &'static str {
+    match name {
+        "rough-cut" => "Lay the primary video and music assets onto an empty timeline",
+        "silence-cut" => "Remove silence ranges from a video clip into an undoable batch",
+        "caption" => "Turn stored transcript analysis into styled captions",
+        "vertical-reframe" => "Scale video clips to fill the vertical sequence",
+        "beat-sync" => "Split video clips on a beat grid",
+        "music-duck" => "Duck the music clip with gain and fades",
+        "qc-deliver" => "Run QC and optionally queue the export job",
+        _ => "Chamfer recipe",
+    }
+}
+
+fn prompt_descriptors() -> Vec<Value> {
+    crate::recipes::RECIPES
+        .iter()
+        .map(|name| {
+            json!({
+                "name": name,
+                "description": recipe_description(name),
+                "arguments": [{
+                    "name": "options",
+                    "description": "Optional JSON object of recipe options",
+                    "required": false
+                }]
+            })
+        })
+        .collect()
+}
+
+fn jsonrpc_result(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": code, "message": message}
+    })
+}
+
+/// Parse one MCP message line into a response line, or `None` for notifications.
+#[must_use]
+pub fn handle_line(server: &McpServer, line: &str) -> Option<Value> {
+    let request: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(err) => {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": {"code": -32700, "message": format!("parse error: {err}")}
+            }));
+        }
+    };
+    server.handle(&request)
+}
+
+/// Run the MCP stdio transport until stdin closes.
+pub fn run_stdio(server: &McpServer) -> std::io::Result<()> {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut output = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(response) = handle_line(server, &line) {
+            serde_json::to_writer(&mut output, &response)?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+        }
+    }
+    Ok(())
+}
+
+/// Minimal standard base64 encoder for MCP image content.
+#[must_use]
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map_or(0, u32::from);
+        let b2 = chunk.get(2).copied().map_or(0, u32::from);
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_encodes_standard_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn tool_descriptors_cover_every_tool() {
+        let descriptors = tool_descriptors();
+        let names: Vec<String> = descriptors
+            .iter()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            .collect();
+        for name in TOOL_NAMES {
+            assert!(names.iter().any(|entry| entry == name), "missing {name}");
+        }
+        assert_eq!(names.len(), TOOL_NAMES.len());
+        assert!(descriptors
+            .iter()
+            .all(|tool| tool["inputSchema"]["type"] == "object"));
+    }
+}

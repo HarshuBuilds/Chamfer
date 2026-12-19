@@ -1,0 +1,2867 @@
+//! Tool execution for the agent surface: compact reads, analysis reads,
+//! dry-run preview, atomic writes through the op bus, read-back verification,
+//! frame inspection, durable render jobs, and recipe execution.
+
+use crate::audit::{now_ms, AuditEntry};
+use crate::error::ToolError;
+use crate::jobs::{JobStatus, RenderJob};
+use crate::permissions::{
+    authorize_mode, authorize_scopes, is_destructive_op, op_tracks, should_propose, tool_class,
+    ActorConfig, PermissionMode,
+};
+use crate::recipes;
+use crate::session::{ArtifactMeta, ProjectSession};
+use crate::util::{
+    frame_rate, is_media_path, kind_from_path, parse_tick_value, project_duration, resolve_asset,
+    sequence_duration,
+};
+use chamfer_compositor::effects::EFFECT_KINDS;
+use chamfer_index::{analyze_kind, Transcript, TranscriptSegment};
+use chamfer_media::{FfmpegBackend, MediaBackend};
+use chamfer_model::{
+    Asset, AssetId, AssetKind, Caption, Clip, ClipId, Project, Sequence, TrackId, TrackKind,
+};
+use chamfer_ops::{apply_batch, Op, OpBatch, OpError};
+use chamfer_render::{
+    contact_sheet, export_mp4, resize_bilinear, sample_frame_times, save_png, ExportProgress,
+    ExportSettings, ExportStage, FrameRenderer,
+};
+use chamfer_store::Bundle;
+use chamfer_time::{FrameRate, Tick, TimeRange, TICKS_PER_SECOND};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// Maximum frame dimension accepted by `render_frame`.
+pub const MAX_FRAME_DIM: u32 = 4096;
+/// Maximum pixel count accepted by `render_frame`.
+pub const MAX_FRAME_PIXELS: u64 = 8_388_608;
+/// Maximum number of cells in a contact sheet.
+pub const MAX_SHEET_CELLS: usize = 24;
+/// Maximum pixel count accepted by `render_contact_sheet`.
+pub const MAX_SHEET_PIXELS: u64 = 16_777_216;
+/// Maximum files imported in one `media_import` call.
+pub const MAX_IMPORT_FILES: usize = 200;
+
+const TRANSITION_KINDS: &[&str] = &[
+    "crossfade",
+    "dip_to_black",
+    "dip_to_white",
+    "wipe",
+    "slide",
+    "zoom",
+];
+
+/// Successful tool output before the envelope is added.
+#[derive(Clone, Debug)]
+pub struct ToolOutput {
+    pub tool: String,
+    pub revision: u64,
+    pub data: Value,
+}
+
+impl ToolOutput {
+    /// Serialize the standard tool envelope.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "ok": true,
+            "tool": self.tool,
+            "revision": self.revision,
+            "data": self.data,
+        })
+    }
+}
+
+type Args = Map<String, Value>;
+
+fn normalize_args(value: Value) -> Result<Args, ToolError> {
+    match value {
+        Value::Null => Ok(Args::new()),
+        Value::Object(map) => Ok(map),
+        _ => Err(ToolError::invalid("arguments must be a JSON object")),
+    }
+}
+
+fn arg_str(args: &Args, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn arg_required_str(args: &Args, key: &str) -> Result<String, ToolError> {
+    arg_str(args, key).ok_or_else(|| ToolError::invalid(format!("'{key}' is required")))
+}
+
+fn arg_u64(args: &Args, key: &str) -> Result<Option<u64>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| ToolError::invalid(format!("'{key}' must be a non-negative integer"))),
+        Some(Value::String(text)) => text
+            .trim()
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| ToolError::invalid(format!("'{key}' must be a non-negative integer"))),
+        Some(_) => Err(ToolError::invalid(format!(
+            "'{key}' must be a non-negative integer"
+        ))),
+    }
+}
+
+fn arg_bool(args: &Args, key: &str) -> Option<bool> {
+    args.get(key).and_then(Value::as_bool)
+}
+
+fn arg_tick(args: &Args, keys: &[&str], rate: FrameRate) -> Result<Option<Tick>, ToolError> {
+    for key in keys {
+        if let Some(value) = args.get(*key) {
+            if !value.is_null() {
+                return parse_tick_value(value, rate).map(Some);
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn revision_arg(args: &Args, required: bool, current: u64) -> Result<u64, ToolError> {
+    match args.get("base_revision") {
+        None | Some(Value::Null) => {
+            if required {
+                Err(ToolError::invalid(
+                    "base_revision is required (read the current revision first)",
+                ))
+            } else {
+                Ok(current)
+            }
+        }
+        Some(value) => match value.as_u64() {
+            Some(revision) => Ok(revision),
+            None => Err(ToolError::invalid(
+                "base_revision must be a non-negative integer",
+            )),
+        },
+    }
+}
+
+fn stale_error(expected: u64, provided: u64) -> ToolError {
+    ToolError::with_details(
+        "stale_revision",
+        format!("stale base_revision: provided {provided}, current revision is {expected}"),
+        json!({
+            "kind": "stale_revision",
+            "expected_revision": expected,
+            "provided_base_revision": provided,
+            "current_revision": expected,
+            "conflict": {
+                "expected_revision": expected,
+                "provided_base_revision": provided,
+                "resolution": "re-read the project, rebase your ops, and retry with the current revision"
+            }
+        }),
+    )
+}
+
+fn op_error_details(err: &OpError) -> Value {
+    match err {
+        OpError::StaleRevision { expected, provided } => json!({
+            "kind": "stale_revision",
+            "expected": expected,
+            "provided": provided
+        }),
+        OpError::Overlap {
+            track,
+            requested_start,
+            requested_end,
+            existing_clip,
+            existing_start,
+            existing_end,
+        } => json!({
+            "kind": "overlap",
+            "track": track,
+            "requested_start_ticks": requested_start,
+            "requested_end_ticks": requested_end,
+            "existing_clip_id": existing_clip,
+            "existing_start_ticks": existing_start,
+            "existing_end_ticks": existing_end
+        }),
+        OpError::TrackNotFound(track) => json!({"kind": "track_not_found", "track": track}),
+        OpError::ClipNotFound(clip) => json!({"kind": "clip_not_found", "clip": clip}),
+        OpError::AssetNotFound(asset) => json!({"kind": "asset_not_found", "asset": asset}),
+        OpError::InvalidSplit {
+            clip,
+            at,
+            start,
+            end,
+        } => json!({
+            "kind": "invalid_split",
+            "clip": clip,
+            "at_ticks": at,
+            "clip_start_ticks": start,
+            "clip_end_ticks": end
+        }),
+        OpError::InvalidClip { clip, reason } => {
+            json!({"kind": "invalid_clip", "clip": clip, "reason": reason})
+        }
+        other => json!({"kind": "op_error", "message": other.to_string()}),
+    }
+}
+
+fn validation_error(err: &OpError, base_revision: u64) -> ToolError {
+    if let OpError::StaleRevision { expected, provided } = err {
+        return stale_error(*expected, *provided);
+    }
+    ToolError::with_details(
+        "validation_failed",
+        err.to_string(),
+        json!({"base_revision": base_revision, "op_error": op_error_details(err)}),
+    )
+}
+
+fn store_apply_error(err: chamfer_store::StoreError, base_revision: u64) -> ToolError {
+    match err {
+        chamfer_store::StoreError::Engine(op) => validation_error(&op, base_revision),
+        other => ToolError::new("store_error", other.to_string()),
+    }
+}
+
+fn parse_ops(args: &Args, actor: &ActorConfig, project: &Project) -> Result<Vec<Op>, ToolError> {
+    let value = args
+        .get("ops")
+        .ok_or_else(|| ToolError::invalid("'ops' is required"))?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| ToolError::invalid("'ops' must be an array of typed ops"))?;
+    let limit = actor.max_batch_ops();
+    if array.len() > limit {
+        return Err(ToolError::with_details(
+            "too_large",
+            format!("batch has {} ops; actor limit is {limit}", array.len()),
+            json!({"ops": array.len(), "max_batch_ops": limit}),
+        ));
+    }
+    let sequence_id = project.sequence().map(|sequence| sequence.id.to_string());
+    let mut ops = Vec::with_capacity(array.len());
+    for (index, value) in array.iter().enumerate() {
+        let op: Op = serde_json::from_value(value.clone()).map_err(|err| {
+            ToolError::with_details(
+                "invalid_request",
+                format!("op at index {index} is invalid: {err}"),
+                json!({"index": index, "message": err.to_string()}),
+            )
+        })?;
+        for track in op_tracks(&op) {
+            actor.check_track(&track)?;
+        }
+        if let Some(sequence_id) = &sequence_id {
+            actor.check_sequence(sequence_id)?;
+        }
+        ops.push(op);
+    }
+    Ok(ops)
+}
+
+/// Execute a tool call with permission, scope, and audit enforcement.
+pub fn call_tool(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    tool: &str,
+    args: Value,
+) -> Result<ToolOutput, ToolError> {
+    let intent = args
+        .get("intent")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let result = (|| -> Result<ToolOutput, ToolError> {
+        let Some(class) = tool_class(tool) else {
+            return Err(ToolError::with_details(
+                "invalid_request",
+                format!("unknown tool '{tool}'"),
+                json!({"tool": tool}),
+            ));
+        };
+        if actor.revoked {
+            return Err(ToolError::with_details(
+                "killed",
+                format!("actor '{}' has been revoked by the kill switch", actor.name),
+                json!({"actor": actor.name}),
+            ));
+        }
+        authorize_mode(actor, tool, class)?;
+        authorize_scopes(actor, class, tool)?;
+        let args = normalize_args(args)?;
+        let data = dispatch(session, actor, tool, &args)?;
+        Ok(ToolOutput {
+            tool: tool.to_owned(),
+            revision: session.revision(),
+            data,
+        })
+    })();
+
+    let outcome = match &result {
+        Ok(output) => {
+            if output.data.get("applied").and_then(Value::as_bool) == Some(false)
+                && output.data.get("proposal").and_then(Value::as_bool) == Some(true)
+            {
+                "proposal"
+            } else {
+                "ok"
+            }
+        }
+        Err(err) => match err.code.as_str() {
+            "forbidden" | "unauthorized" => "denied",
+            "killed" => "killed",
+            _ => "error",
+        },
+    };
+    let entry = AuditEntry {
+        timestamp_ms: now_ms(),
+        actor: actor.name.clone(),
+        mode: actor.mode,
+        tool: tool.to_owned(),
+        intent,
+        outcome: outcome.to_owned(),
+        revision: session.revision(),
+        detail: result.as_ref().err().map(ToolError::to_json),
+    };
+    let _ = session.audit.append(&entry);
+    result
+}
+
+fn dispatch(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    tool: &str,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    match tool {
+        "capabilities" => tool_capabilities(),
+        "project_summary" => tool_project_summary(session),
+        "timeline_get" => tool_timeline_get(session, actor, args),
+        "clip_get" => tool_clip_get(session, actor, args),
+        "media_list" => tool_media_list(session),
+        "media_probe" => tool_media_probe(session, actor, args),
+        "history_list" => tool_history_list(session, args),
+        "presence_get" => tool_presence_get(session),
+        "transcript_get" => tool_transcript_get(session, args),
+        "scenes_get" => tool_scenes_get(session, args),
+        "beats_get" => tool_beats_get(session, args),
+        "render_frame" => tool_render_frame(session, args),
+        "render_contact_sheet" => tool_render_contact_sheet(session, args),
+        "qc_report" => tool_qc_report(session),
+        "op_preview" => tool_op_preview(session, actor, args),
+        "op_apply" => tool_op_apply(session, actor, args),
+        "undo" => tool_undo(session, actor, args),
+        "media_import" => tool_media_import(session, actor, args),
+        "analysis_start" => tool_analysis_start(session, args),
+        "render_start" => tool_render_start(session, actor, args),
+        "job_status" => tool_job_status(session, args),
+        "job_cancel" => tool_job_cancel(session, args),
+        "recipe_run" => tool_recipe_run(session, actor, args),
+        other => Err(ToolError::invalid(format!("unknown tool '{other}'"))),
+    }
+}
+
+// ---------------------------------------------------------------- read tools
+
+fn tool_capabilities() -> Result<Value, ToolError> {
+    let mut effects: Vec<String> = EFFECT_KINDS.iter().map(|kind| (*kind).to_owned()).collect();
+    effects.extend(
+        ["audio.gain", "audio.pan", "audio.fades"]
+            .iter()
+            .map(|kind| (*kind).to_owned()),
+    );
+    Ok(json!({
+        "server": {"name": "chamferd", "version": env!("CARGO_PKG_VERSION")},
+        "model_schema_version": chamfer_model::MODEL_SCHEMA_VERSION,
+        "mcp_protocol_versions": ["2024-11-05", "2025-06-18"],
+        "transports": ["stdio", "streamable_http", "http", "websocket"],
+        "formats": {
+            "input": ["mp4", "mov"],
+            "video_codecs": ["h264"],
+            "audio_codecs": ["aac"],
+            "output": ["mp4", "png", "wav"],
+            "media_backend": "ffmpeg_sidecar"
+        },
+        "resolutions": [
+            {"name": "vertical-1080p", "width": 1080, "height": 1920},
+            {"name": "landscape-1080p", "width": 1920, "height": 1080},
+            {"name": "square-1080", "width": 1080, "height": 1080},
+            {"name": "portrait-4x5", "width": 1080, "height": 1350}
+        ],
+        "effects": effects,
+        "transitions": TRANSITION_KINDS,
+        "recipes": recipes::RECIPES,
+        "permission_modes": ["read_only", "suggest", "edit", "autopilot"],
+        "limits": {
+            "max_batch_ops": 256,
+            "max_frame_dim": MAX_FRAME_DIM,
+            "max_frame_pixels": MAX_FRAME_PIXELS,
+            "max_contact_sheet_cells": MAX_SHEET_CELLS,
+            "max_contact_sheet_pixels": MAX_SHEET_PIXELS,
+            "max_import_files": MAX_IMPORT_FILES
+        },
+        "analysis": chamfer_index::analysis_schemas(),
+        "tools": crate::mcp::TOOL_NAMES
+    }))
+}
+
+fn tool_project_summary(session: &Arc<ProjectSession>) -> Result<Value, ToolError> {
+    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let project = bundle.project();
+    let sequence = project.sequence();
+    let duration = project_duration(project);
+    let tracks: Vec<Value> = sequence
+        .map(|sequence| {
+            sequence
+                .tracks
+                .iter()
+                .map(|track| {
+                    json!({
+                        "id": track.id,
+                        "name": track.name,
+                        "kind": track.kind,
+                        "enabled": track.enabled,
+                        "clip_count": track.clips.len(),
+                        "effect_count": track.effects.len(),
+                        "transition_count": track.transitions.len(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "project": {
+            "id": project.id,
+            "name": project.name,
+            "schema_version": project.schema_version
+        },
+        "sequence": sequence.map(|sequence| json!({
+            "id": sequence.id,
+            "name": sequence.name,
+            "width": sequence.resolution.width,
+            "height": sequence.resolution.height,
+            "fps": {"num": sequence.frame_rate.num, "den": sequence.frame_rate.den},
+            "duration_ticks": duration.get()
+        })),
+        "tracks": tracks,
+        "media_count": project.assets.len(),
+        "caption_count": project.captions.len(),
+        "duration_ticks": duration.get(),
+        "revision": bundle.revision(),
+        "undo_depth": bundle.engine().undo_stack().len(),
+        "redo_depth": bundle.engine().redo_stack().len()
+    }))
+}
+
+fn compact_clip(track_id: &TrackId, clip: &Clip, detail: &str) -> Value {
+    let mut value = json!({
+        "id": clip.id,
+        "track_id": track_id,
+        "name": clip.name,
+        "asset_id": clip.asset_id,
+        "start_ticks": clip.start.get(),
+        "end_ticks": clip.end().get(),
+        "duration_ticks": clip.duration.get(),
+        "source_start_ticks": clip.source_start.get(),
+        "effect_count": clip.effects.len(),
+        "effects": clip.effects.iter().map(|effect| effect.kind.clone()).collect::<Vec<_>>(),
+        "keyframe_count": clip.keyframes.len()
+    });
+    if detail == "full" {
+        if let Some(object) = value.as_object_mut() {
+            object.insert("effects_detail".into(), json!(clip.effects));
+            object.insert("keyframes".into(), json!(clip.keyframes));
+        }
+    }
+    value
+}
+
+fn compact_caption(caption: &Caption, detail: &str) -> Value {
+    let mut value = json!({
+        "id": caption.id,
+        "text": caption.text,
+        "start_ticks": caption.range.start.get(),
+        "end_ticks": caption.range.end.get()
+    });
+    if detail == "full" {
+        if let Some(object) = value.as_object_mut() {
+            object.insert("style".into(), json!(caption.style));
+        }
+    }
+    value
+}
+
+fn tool_timeline_get(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let project = bundle.project();
+    let sequence = project
+        .sequence()
+        .ok_or_else(|| ToolError::invalid("project has no sequence"))?;
+    actor.check_sequence(sequence.id.as_str())?;
+    let rate = sequence.frame_rate;
+    let start = arg_tick(args, &["start_ticks", "start"], rate)?;
+    let end = arg_tick(args, &["end_ticks", "end"], rate)?;
+    let range = match (start, end) {
+        (None, None) => None,
+        _ => {
+            let start = start.unwrap_or(Tick::ZERO);
+            let end = end.unwrap_or_else(|| sequence_duration(sequence));
+            if end <= start {
+                return Err(ToolError::invalid("timeline range end must be after start"));
+            }
+            Some((start, end))
+        }
+    };
+    let detail = arg_str(args, "detail").unwrap_or_else(|| "compact".to_owned());
+    if detail != "compact" && detail != "full" {
+        return Err(ToolError::invalid("detail must be 'compact' or 'full'"));
+    }
+    let requested_tracks: Option<Vec<String>> = match args.get("tracks") {
+        Some(Value::Array(values)) => Some(
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        ),
+        Some(Value::Null) | None => None,
+        _ => return Err(ToolError::invalid("tracks must be an array of track ids")),
+    };
+    let mut tracks = Vec::new();
+    for track in &sequence.tracks {
+        if let Some(requested) = &requested_tracks {
+            if !requested
+                .iter()
+                .any(|entry| entry == track.id.as_str() || entry == track.name.as_str())
+            {
+                continue;
+            }
+        }
+        if !actor.tracks.is_empty()
+            && !actor
+                .tracks
+                .iter()
+                .any(|entry| entry == track.id.as_str() || entry == track.name.as_str())
+        {
+            continue;
+        }
+        actor.check_track(track.id.as_str())?;
+        let clips: Vec<Value> = track
+            .clips
+            .iter()
+            .filter(|clip| match range {
+                Some((start, end)) => clip.start < end && clip.end() > start,
+                None => true,
+            })
+            .map(|clip| compact_clip(&track.id, clip, &detail))
+            .collect();
+        let transitions: Vec<Value> = track
+            .transitions
+            .iter()
+            .map(|transition| {
+                json!({
+                    "id": transition.id,
+                    "kind": transition.kind,
+                    "at_ticks": transition.at.get(),
+                    "duration_ticks": transition.duration.get()
+                })
+            })
+            .collect();
+        tracks.push(json!({
+            "id": track.id,
+            "name": track.name,
+            "kind": track.kind,
+            "enabled": track.enabled,
+            "clip_count": clips.len(),
+            "clips": clips,
+            "transitions": transitions
+        }));
+    }
+    if let Some(requested) = &requested_tracks {
+        for entry in requested {
+            let exists = sequence
+                .tracks
+                .iter()
+                .any(|track| track.id.as_str() == entry || track.name.as_str() == entry);
+            if !exists {
+                return Err(ToolError::not_found(format!("track '{entry}' not found")));
+            }
+        }
+    }
+    let captions: Vec<Value> = project
+        .captions
+        .iter()
+        .filter(|caption| match range {
+            Some((start, end)) => caption.range.start < end && caption.range.end > start,
+            None => true,
+        })
+        .map(|caption| compact_caption(caption, &detail))
+        .collect();
+    Ok(json!({
+        "sequence_id": sequence.id,
+        "detail": detail,
+        "start_ticks": range.map(|(start, _)| start.get()),
+        "end_ticks": range.map(|(_, end)| end.get()),
+        "tracks": tracks,
+        "captions": captions,
+        "duration_ticks": sequence_duration(sequence).get()
+    }))
+}
+
+fn tool_clip_get(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let clip_id = arg_required_str(args, "clip_id")?;
+    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let project = bundle.project();
+    let sequence = project
+        .sequence()
+        .ok_or_else(|| ToolError::invalid("project has no sequence"))?;
+    actor.check_sequence(sequence.id.as_str())?;
+    for track in &sequence.tracks {
+        if let Some(clip) = track.clip(&ClipId::new(&clip_id)) {
+            actor.check_track(track.id.as_str())?;
+            return Ok(json!({
+                "track_id": track.id,
+                "track_kind": track.kind,
+                "clip": clip
+            }));
+        }
+    }
+    Err(ToolError::not_found(format!("clip '{clip_id}' not found")))
+}
+
+fn tool_media_list(session: &Arc<ProjectSession>) -> Result<Value, ToolError> {
+    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let project = bundle.project();
+    let index = session.index.lock().unwrap_or_else(|err| err.into_inner());
+    let mut assets = Vec::with_capacity(project.assets.len());
+    for asset in &project.assets {
+        let analysis = index
+            .list_kinds(asset.id.as_str())
+            .unwrap_or_else(|_| Vec::new());
+        let full_path = asset_path(&asset.path, &session.path);
+        assets.push(json!({
+            "id": asset.id,
+            "name": asset.name,
+            "kind": asset.kind,
+            "path": asset.path,
+            "duration_ticks": asset.duration.get(),
+            "width": asset.width,
+            "height": asset.height,
+            "fps": asset.frame_rate.map(|rate| json!({"num": rate.num, "den": rate.den})),
+            "sample_rate": asset.sample_rate.map(|rate| rate.0),
+            "channels": asset.channels,
+            "size_bytes": asset.size_bytes,
+            "exists": full_path.is_file(),
+            "analysis": analysis
+        }));
+    }
+    Ok(json!({"count": assets.len(), "assets": assets}))
+}
+
+fn asset_path(path: &str, bundle_path: &Path) -> PathBuf {
+    let candidate = Path::new(path);
+    if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        bundle_path.join(candidate)
+    }
+}
+
+fn compact_probe(probe: &chamfer_media::MediaProbe) -> Value {
+    json!({
+        "path": probe.path,
+        "container": probe.container,
+        "format_long_name": probe.format_long_name,
+        "duration_ticks": probe.duration.get(),
+        "duration_seconds": probe.duration.as_seconds_f64(),
+        "bit_rate": probe.bit_rate,
+        "size_bytes": probe.size_bytes,
+        "video": probe.video.as_ref().map(|video| {
+            let (display_w, display_h) = video.display_dimensions();
+            json!({
+                "codec": video.codec,
+                "width": video.width,
+                "height": video.height,
+                "display_width": display_w,
+                "display_height": display_h,
+                "frame_rate": video.frame_rate.map(|rate| json!({"num": rate.num, "den": rate.den})),
+                "rotation_degrees": video.rotation_degrees,
+                "is_vfr": video.is_vfr,
+                "duration_ticks": video.duration.get(),
+                "frame_count": video.frame_count
+            })
+        }),
+        "audio": probe.audio.as_ref().map(|audio| json!({
+            "codec": audio.codec,
+            "sample_rate": audio.sample_rate,
+            "channels": audio.channels,
+            "duration_ticks": audio.duration.get(),
+            "bit_rate": audio.bit_rate
+        }))
+    })
+}
+
+fn tool_media_probe(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    if let Some(path_input) = arg_str(args, "path") {
+        let checked = actor.check_path(Path::new(&path_input), &session.path)?;
+        let backend = FfmpegBackend::discover().map_err(|err| {
+            ToolError::new(
+                "media_unavailable",
+                format!("ffmpeg/ffprobe unavailable: {err}"),
+            )
+        })?;
+        let probe = backend.probe(&checked).map_err(|err| {
+            ToolError::with_details(
+                "probe_failed",
+                format!("cannot probe '{}': {err}", checked.display()),
+                json!({"path": checked.display().to_string()}),
+            )
+        })?;
+        return Ok(json!({"registered": false, "exists": true, "probe": compact_probe(&probe)}));
+    }
+    if let Some(key) = arg_str(args, "asset_id").or_else(|| arg_str(args, "asset")) {
+        let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+        let project = bundle.project();
+        let asset = resolve_asset(project, &key)
+            .ok_or_else(|| ToolError::not_found(format!("asset '{key}' not found")))?;
+        let full_path = asset_path(&asset.path, &session.path);
+        return Ok(json!({
+            "registered": true,
+            "asset": asset,
+            "exists": full_path.is_file()
+        }));
+    }
+    Err(ToolError::invalid(
+        "'path' or 'asset_id' is required for media_probe",
+    ))
+}
+
+fn tool_history_list(session: &Arc<ProjectSession>, args: &Args) -> Result<Value, ToolError> {
+    let limit = arg_u64(args, "limit")?.unwrap_or(20).clamp(1, 200) as usize;
+    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let audit = session.audit.read_all();
+    let entries: Vec<Value> = bundle
+        .entries()
+        .iter()
+        .rev()
+        .take(limit)
+        .map(|entry| {
+            let actor = audit
+                .iter()
+                .rev()
+                .find(|record| {
+                    record.revision == entry.revision
+                        && matches!(record.outcome.as_str(), "ok" | "proposal")
+                        && matches!(
+                            record.tool.as_str(),
+                            "op_apply" | "undo" | "media_import" | "recipe_run"
+                        )
+                })
+                .map(|record| record.actor.clone());
+            json!({
+                "revision": entry.revision,
+                "action": format!("{:?}", entry.action).to_lowercase(),
+                "base_revision": entry.receipt.base_revision,
+                "applied_ops": entry.receipt.applied_ops,
+                "summary": entry.receipt.summary,
+                "actor": actor
+            })
+        })
+        .collect();
+    Ok(json!({
+        "count": entries.len(),
+        "total": bundle.entries().len(),
+        "can_undo": bundle.engine().can_undo(),
+        "can_redo": bundle.engine().can_redo(),
+        "batches": entries
+    }))
+}
+
+fn tool_presence_get(session: &Arc<ProjectSession>) -> Result<Value, ToolError> {
+    let actors = session.presence_snapshot();
+    Ok(json!({"count": actors.len(), "actors": actors}))
+}
+
+// ------------------------------------------------------------ analysis tools
+
+fn resolve_asset_arg(project: &Project, args: &Args) -> Result<Option<Asset>, ToolError> {
+    if let Some(key) = arg_str(args, "asset_id").or_else(|| arg_str(args, "asset")) {
+        let asset = resolve_asset(project, &key)
+            .ok_or_else(|| ToolError::not_found(format!("asset '{key}' not found")))?;
+        Ok(Some(asset.clone()))
+    } else {
+        Ok(None)
+    }
+}
+
+fn analysis_missing(asset_id: &str, kind: &str) -> ToolError {
+    ToolError::with_details(
+        "analysis_missing",
+        format!("no '{kind}' analysis stored for asset '{asset_id}'"),
+        json!({"asset_id": asset_id, "kind": kind, "next_action": "call analysis_start"}),
+    )
+}
+
+fn tool_transcript_get(session: &Arc<ProjectSession>, args: &Args) -> Result<Value, ToolError> {
+    let query = arg_str(args, "query").map(|value| value.to_ascii_lowercase());
+    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let project = bundle.project();
+    let target = resolve_asset_arg(project, args)?;
+    let has_target = target.is_some();
+    let index = session.index.lock().unwrap_or_else(|err| err.into_inner());
+    let mut results = Vec::new();
+    let assets: Vec<(String, Option<String>)> = match target {
+        Some(asset) => vec![(asset.id.to_string(), Some(asset.name.clone()))],
+        None => project
+            .assets
+            .iter()
+            .map(|asset| (asset.id.to_string(), Some(asset.name.clone())))
+            .collect(),
+    };
+    for (asset_id, name) in assets {
+        let Some(stored) = index
+            .get_typed(&asset_id, "transcript")
+            .map_err(|err| ToolError::internal(format!("index error: {err}")))?
+        else {
+            if has_target {
+                return Err(analysis_missing(&asset_id, "transcript"));
+            }
+            continue;
+        };
+        let chamfer_index::AnalysisData::Transcript(transcript) = stored else {
+            continue;
+        };
+        let transcript = filter_transcript(transcript, query.as_deref());
+        results.push((asset_id, name, transcript));
+    }
+    if has_target {
+        let (asset_id, name, transcript) = results
+            .into_iter()
+            .next()
+            .ok_or_else(|| ToolError::internal("transcript result vanished"))?;
+        Ok(json!({
+            "asset_id": asset_id,
+            "asset_name": name,
+            "transcript": transcript,
+            "query": query
+        }))
+    } else {
+        let transcripts: Vec<Value> = results
+            .into_iter()
+            .map(|(asset_id, name, transcript)| {
+                json!({
+                    "asset_id": asset_id,
+                    "asset_name": name,
+                    "transcript": transcript
+                })
+            })
+            .collect();
+        Ok(json!({"count": transcripts.len(), "transcripts": transcripts, "query": query}))
+    }
+}
+
+fn filter_transcript(transcript: Transcript, query: Option<&str>) -> Transcript {
+    let Some(query) = query else {
+        return transcript;
+    };
+    let words: Vec<_> = transcript
+        .words
+        .into_iter()
+        .filter(|word| word.text.to_ascii_lowercase().contains(query))
+        .collect();
+    let segments: Vec<TranscriptSegment> = transcript
+        .segments
+        .into_iter()
+        .filter(|segment| segment.text.to_ascii_lowercase().contains(query))
+        .collect();
+    Transcript {
+        language: transcript.language,
+        text: transcript.text,
+        words,
+        segments,
+    }
+}
+
+fn tool_scenes_get(session: &Arc<ProjectSession>, args: &Args) -> Result<Value, ToolError> {
+    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let project = bundle.project();
+    let target = resolve_asset_arg(project, args)?;
+    let index = session.index.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(asset) = target {
+        let stored = index
+            .get_typed(asset.id.as_str(), "scenes")
+            .map_err(|err| ToolError::internal(format!("index error: {err}")))?
+            .ok_or_else(|| analysis_missing(asset.id.as_str(), "scenes"))?;
+        let chamfer_index::AnalysisData::Scenes(scenes) = stored else {
+            return Err(ToolError::internal("scenes analysis has wrong kind"));
+        };
+        return Ok(json!({"asset_id": asset.id, "cuts": scenes.cuts, "count": scenes.cuts.len()}));
+    }
+    let mut items = Vec::new();
+    for asset in &project.assets {
+        if let Ok(Some(chamfer_index::AnalysisData::Scenes(scenes))) =
+            index.get_typed(asset.id.as_str(), "scenes")
+        {
+            items.push(json!({
+                "asset_id": asset.id,
+                "cuts": scenes.cuts,
+                "count": scenes.cuts.len()
+            }));
+        }
+    }
+    Ok(json!({"count": items.len(), "scenes": items}))
+}
+
+fn tool_beats_get(session: &Arc<ProjectSession>, args: &Args) -> Result<Value, ToolError> {
+    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let project = bundle.project();
+    let target = resolve_asset_arg(project, args)?;
+    let index = session.index.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(asset) = target {
+        let stored = index
+            .get_typed(asset.id.as_str(), "beats")
+            .map_err(|err| ToolError::internal(format!("index error: {err}")))?
+            .ok_or_else(|| analysis_missing(asset.id.as_str(), "beats"))?;
+        let chamfer_index::AnalysisData::Beats(beats) = stored else {
+            return Err(ToolError::internal("beats analysis has wrong kind"));
+        };
+        return Ok(json!({
+            "asset_id": asset.id,
+            "bpm": beats.bpm,
+            "beats_ticks": beats.beats_ticks,
+            "downbeats_ticks": beats.downbeats_ticks,
+            "count": beats.beats_ticks.len()
+        }));
+    }
+    let mut items = Vec::new();
+    for asset in &project.assets {
+        if let Ok(Some(chamfer_index::AnalysisData::Beats(beats))) =
+            index.get_typed(asset.id.as_str(), "beats")
+        {
+            items.push(json!({
+                "asset_id": asset.id,
+                "bpm": beats.bpm,
+                "beats_ticks": beats.beats_ticks,
+                "downbeats_ticks": beats.downbeats_ticks,
+                "count": beats.beats_ticks.len()
+            }));
+        }
+    }
+    Ok(json!({"count": items.len(), "beats": items}))
+}
+
+// ------------------------------------------------------------- frame tools
+
+fn open_renderer(session: &Arc<ProjectSession>) -> Result<FrameRenderer, ToolError> {
+    let backend = FfmpegBackend::discover().map_err(|err| {
+        ToolError::new(
+            "media_unavailable",
+            format!("ffmpeg/ffprobe unavailable: {err}"),
+        )
+    })?;
+    Ok(FrameRenderer::new(
+        Arc::new(backend),
+        Some(session.path.clone()),
+    ))
+}
+
+fn tool_render_frame(session: &Arc<ProjectSession>, args: &Args) -> Result<Value, ToolError> {
+    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let revision = bundle.revision();
+    let project = bundle.project().clone();
+    drop(bundle);
+    let sequence = project
+        .sequence()
+        .cloned()
+        .ok_or_else(|| ToolError::invalid("project has no sequence"))?;
+    let duration = sequence_duration(&sequence);
+    if duration <= Tick::ZERO {
+        return Err(ToolError::with_details(
+            "invalid_request",
+            "sequence has no clips to render",
+            json!({"duration_ticks": 0}),
+        ));
+    }
+    let time = arg_tick(args, &["time_ticks", "time"], sequence.frame_rate)?
+        .ok_or_else(|| ToolError::invalid("'time_ticks' is required"))?;
+    if time < Tick::ZERO || time >= duration {
+        return Err(ToolError::with_details(
+            "out_of_range",
+            format!(
+                "time {} is outside the sequence range [0, {})",
+                time.get(),
+                duration.get()
+            ),
+            json!({"time_ticks": time.get(), "duration_ticks": duration.get()}),
+        ));
+    }
+    let width = arg_u64(args, "width")?.map_or(sequence.resolution.width, |value| {
+        u32::try_from(value).unwrap_or(u32::MAX)
+    });
+    let height = arg_u64(args, "height")?.map_or(sequence.resolution.height, |value| {
+        u32::try_from(value).unwrap_or(u32::MAX)
+    });
+    if width == 0
+        || height == 0
+        || width > MAX_FRAME_DIM
+        || height > MAX_FRAME_DIM
+        || u64::from(width) * u64::from(height) > MAX_FRAME_PIXELS
+    {
+        return Err(ToolError::with_details(
+            "too_large",
+            "frame size exceeds bounds",
+            json!({
+                "width": width,
+                "height": height,
+                "max_dim": MAX_FRAME_DIM,
+                "max_pixels": MAX_FRAME_PIXELS
+            }),
+        ));
+    }
+    let key = {
+        let material = format!("frame|rev={revision}|t={}|w={width}|h={height}", time.get());
+        blake3::hash(material.as_bytes()).to_hex().to_string()
+    };
+    if let Some(meta) = session.get_artifact(&key) {
+        return Ok(artifact_json(&meta, Some(time), sequence.frame_rate));
+    }
+    let mut renderer = open_renderer(session)?;
+    let (plan, frame) = renderer
+        .render_at(&project, &sequence, time)
+        .map_err(|err| ToolError::new("render_failed", format!("frame render failed: {err}")))?;
+    let frame = if frame.width == width && frame.height == height {
+        frame
+    } else {
+        resize_bilinear(&frame, width, height)
+    };
+    let path = session.path.join("cache/frames").join(format!("{key}.png"));
+    save_png(&path, &frame)
+        .map_err(|err| ToolError::new("render_failed", format!("cannot save frame: {err}")))?;
+    let bytes = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+    let digest = file_digest(&path)?;
+    let meta = ArtifactMeta {
+        key,
+        path: path.display().to_string(),
+        width: frame.width,
+        height: frame.height,
+        bytes,
+        digest,
+        cached: false,
+        time_ticks: Some(time.get()),
+        times_ticks: Vec::new(),
+        cells: None,
+    };
+    session.store_artifact(meta.clone());
+    let mut value = artifact_json(&meta, Some(time), sequence.frame_rate);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("frame_index".into(), json!(plan.frame_index));
+        object.insert("ops".into(), json!(plan.ops.len()));
+        object.insert("captions".into(), json!(plan.captions.len()));
+        object.insert("mime".into(), json!("image/png"));
+    }
+    Ok(value)
+}
+
+fn artifact_json(meta: &ArtifactMeta, time: Option<Tick>, rate: FrameRate) -> Value {
+    let time_ticks = time.map(Tick::get).or(meta.time_ticks);
+    json!({
+        "key": meta.key,
+        "path": meta.path,
+        "width": meta.width,
+        "height": meta.height,
+        "bytes": meta.bytes,
+        "digest": meta.digest,
+        "cached": meta.cached,
+        "time_ticks": time_ticks,
+        "times_ticks": meta.times_ticks,
+        "cells": meta.cells,
+        "frame_index": time.map(|tick| rate.ticks_to_frame(tick)),
+        "mime": "image/png"
+    })
+}
+
+fn file_digest(path: &Path) -> Result<String, ToolError> {
+    let bytes = fs::read(path)
+        .map_err(|err| ToolError::internal(format!("cannot read artifact: {err}")))?;
+    Ok(blake3::hash(&bytes).to_hex().to_string())
+}
+
+fn tool_render_contact_sheet(
+    session: &Arc<ProjectSession>,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let revision = bundle.revision();
+    let project = bundle.project().clone();
+    drop(bundle);
+    let sequence = project
+        .sequence()
+        .cloned()
+        .ok_or_else(|| ToolError::invalid("project has no sequence"))?;
+    let duration = sequence_duration(&sequence);
+    if duration <= Tick::ZERO {
+        return Err(ToolError::with_details(
+            "invalid_request",
+            "sequence has no clips to render",
+            json!({"duration_ticks": 0}),
+        ));
+    }
+    let times: Vec<Tick> =
+        if let Some(value) = args.get("times_ticks").or_else(|| args.get("times")) {
+            let array = value
+                .as_array()
+                .ok_or_else(|| ToolError::invalid("'times_ticks' must be an array"))?;
+            if array.is_empty() || array.len() > MAX_SHEET_CELLS {
+                return Err(ToolError::with_details(
+                    "too_large",
+                    format!("contact sheet needs 1 to {MAX_SHEET_CELLS} times"),
+                    json!({"times": array.len(), "max_cells": MAX_SHEET_CELLS}),
+                ));
+            }
+            let mut times = Vec::with_capacity(array.len());
+            for value in array {
+                times.push(parse_tick_value(value, sequence.frame_rate)?);
+            }
+            times
+        } else {
+            let count = arg_u64(args, "count")?.unwrap_or(6);
+            if count == 0 || count as usize > MAX_SHEET_CELLS {
+                return Err(ToolError::with_details(
+                    "too_large",
+                    format!("count must be between 1 and {MAX_SHEET_CELLS}"),
+                    json!({"count": count, "max_cells": MAX_SHEET_CELLS}),
+                ));
+            }
+            sample_frame_times(&sequence, count as u32)
+                .map_err(|err| ToolError::invalid(format!("cannot sample frames: {err}")))?
+        };
+    for time in &times {
+        if *time < Tick::ZERO || *time >= duration {
+            return Err(ToolError::with_details(
+                "out_of_range",
+                format!(
+                    "time {} is outside the sequence range [0, {})",
+                    time.get(),
+                    duration.get()
+                ),
+                json!({"time_ticks": time.get(), "duration_ticks": duration.get()}),
+            ));
+        }
+    }
+    let columns = arg_u64(args, "columns")?.unwrap_or(3);
+    if columns == 0 || columns > 6 {
+        return Err(ToolError::invalid("columns must be between 1 and 6"));
+    }
+    let columns = columns as u32;
+    let cell_width = arg_u64(args, "cell_width")?.unwrap_or(320);
+    if !(16..=1920).contains(&cell_width) {
+        return Err(ToolError::with_details(
+            "too_large",
+            "cell_width must be between 16 and 1920",
+            json!({"cell_width": cell_width}),
+        ));
+    }
+    let default_height = (cell_width * u64::from(sequence.resolution.height)
+        / u64::from(sequence.resolution.width.max(1)))
+    .max(16);
+    let cell_height = arg_u64(args, "cell_height")?.unwrap_or(default_height);
+    if !(16..=1920).contains(&cell_height) {
+        return Err(ToolError::invalid(
+            "cell_height must be between 16 and 1920",
+        ));
+    }
+    let gap = 6u32;
+    let cols = u32::try_from(times.len()).unwrap_or(u32::MAX).min(columns);
+    let rows = u32::try_from(times.len())
+        .unwrap_or(u32::MAX)
+        .div_ceil(cols.max(1));
+    let sheet_w = cols
+        .saturating_mul(cell_width as u32)
+        .saturating_add((cols + 1).saturating_mul(gap));
+    let sheet_h = rows
+        .saturating_mul(cell_height as u32)
+        .saturating_add((rows + 1).saturating_mul(gap));
+    if sheet_w > MAX_FRAME_DIM
+        || sheet_h > MAX_FRAME_DIM
+        || u64::from(sheet_w) * u64::from(sheet_h) > MAX_SHEET_PIXELS
+    {
+        return Err(ToolError::with_details(
+            "too_large",
+            "contact sheet exceeds bounds",
+            json!({
+                "width": sheet_w,
+                "height": sheet_h,
+                "max_dim": MAX_FRAME_DIM,
+                "max_pixels": MAX_SHEET_PIXELS
+            }),
+        ));
+    }
+    let key = {
+        let times_text: Vec<String> = times.iter().map(|time| time.get().to_string()).collect();
+        let material = format!(
+            "sheet|rev={revision}|times={}|cols={columns}|cw={cell_width}|ch={cell_height}",
+            times_text.join(",")
+        );
+        blake3::hash(material.as_bytes()).to_hex().to_string()
+    };
+    if let Some(meta) = session.get_artifact(&key) {
+        return Ok(sheet_json(
+            &meta,
+            columns,
+            cell_width as u32,
+            cell_height as u32,
+        ));
+    }
+    let mut renderer = open_renderer(session)?;
+    let path = session.path.join("cache/sheets").join(format!("{key}.png"));
+    let sheet = contact_sheet(
+        &mut renderer,
+        &project,
+        &sequence,
+        &times,
+        columns,
+        cell_width as u32,
+        cell_height as u32,
+        gap,
+        Some(&path),
+    )
+    .map_err(|err| ToolError::new("render_failed", format!("contact sheet failed: {err}")))?;
+    let bytes = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+    let digest = file_digest(&path)?;
+    let meta = ArtifactMeta {
+        key,
+        path: path.display().to_string(),
+        width: sheet.width,
+        height: sheet.height,
+        bytes,
+        digest,
+        cached: false,
+        time_ticks: None,
+        times_ticks: times.iter().map(|time| time.get()).collect(),
+        cells: Some(u32::try_from(times.len()).unwrap_or(u32::MAX)),
+    };
+    session.store_artifact(meta.clone());
+    Ok(sheet_json(
+        &meta,
+        columns,
+        cell_width as u32,
+        cell_height as u32,
+    ))
+}
+
+fn sheet_json(meta: &ArtifactMeta, columns: u32, cell_width: u32, cell_height: u32) -> Value {
+    json!({
+        "key": meta.key,
+        "path": meta.path,
+        "width": meta.width,
+        "height": meta.height,
+        "bytes": meta.bytes,
+        "digest": meta.digest,
+        "cached": meta.cached,
+        "cells": meta.cells,
+        "times_ticks": meta.times_ticks,
+        "columns": columns,
+        "cell_width": cell_width,
+        "cell_height": cell_height,
+        "mime": "image/png"
+    })
+}
+
+// ---------------------------------------------------------------------- QC
+
+fn qc_evaluate(session: &Arc<ProjectSession>, project: &Project) -> Value {
+    let mut findings = Vec::new();
+    let Some(sequence) = project.sequence() else {
+        findings.push(json!({
+            "code": "missing_sequence",
+            "severity": "error",
+            "message": "project has no sequence"
+        }));
+        return json!({
+            "passed": false,
+            "findings": findings,
+            "summary": {"errors": 1, "warnings": 0}
+        });
+    };
+    let duration = sequence_duration(sequence);
+    if duration <= Tick::ZERO {
+        findings.push(json!({
+            "code": "empty_timeline",
+            "severity": "error",
+            "message": "timeline has no clips"
+        }));
+    }
+    let mut has_video_clip = false;
+    let mut has_audio_clip = false;
+    let mut referenced_assets: BTreeSet<String> = BTreeSet::new();
+    for track in &sequence.tracks {
+        for clip in &track.clips {
+            match track.kind {
+                TrackKind::Video => has_video_clip = true,
+                TrackKind::Audio => has_audio_clip = true,
+                TrackKind::Caption => {}
+            }
+            if let Some(asset_id) = &clip.asset_id {
+                referenced_assets.insert(asset_id.to_string());
+                match project.asset(asset_id) {
+                    None => findings.push(json!({
+                        "code": "missing_asset",
+                        "severity": "error",
+                        "message": format!("clip '{}' references unknown asset '{}'", clip.id, asset_id),
+                        "clip_id": clip.id,
+                        "asset_id": asset_id
+                    })),
+                    Some(asset) => {
+                        let path = asset_path(&asset.path, &session.path);
+                        if !path.is_file() {
+                            findings.push(json!({
+                                "code": "missing_media",
+                                "severity": "error",
+                                "message": format!("media file for asset '{}' is offline: {}", asset.id, path.display()),
+                                "asset_id": asset.id,
+                                "path": path.display().to_string()
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !has_video_clip {
+        findings.push(json!({
+            "code": "no_video",
+            "severity": "warning",
+            "message": "timeline has no video clips"
+        }));
+    }
+    if !has_audio_clip {
+        findings.push(json!({
+            "code": "no_audio",
+            "severity": "warning",
+            "message": "timeline has no audio clips"
+        }));
+    }
+    let mut sorted_captions: Vec<&Caption> = project.captions.iter().collect();
+    sorted_captions.sort_by_key(|caption| caption.range.start);
+    for caption in &sorted_captions {
+        let chars = caption.text.chars().count();
+        let seconds = caption.range.duration().get() as f64 / TICKS_PER_SECOND as f64;
+        if seconds > 0.0 {
+            let cps = chars as f64 / seconds;
+            if cps > 25.0 {
+                findings.push(json!({
+                    "code": "caption_reading_speed",
+                    "severity": "warning",
+                    "message": format!("caption '{}' is {:.1} chars/sec (limit 25)", caption.id, cps),
+                    "caption_id": caption.id,
+                    "chars_per_second": (cps * 10.0).round() / 10.0
+                }));
+            }
+        }
+        if chars > 42 {
+            findings.push(json!({
+                "code": "caption_line_length",
+                "severity": "warning",
+                "message": format!("caption '{}' is {chars} chars (limit 42)", caption.id),
+                "caption_id": caption.id,
+                "chars": chars
+            }));
+        }
+        if caption.range.end > duration {
+            findings.push(json!({
+                "code": "caption_outside_timeline",
+                "severity": "warning",
+                "message": format!("caption '{}' ends after the timeline", caption.id),
+                "caption_id": caption.id
+            }));
+        }
+    }
+    for pair in sorted_captions.windows(2) {
+        if pair[0].range.end > pair[1].range.start {
+            findings.push(json!({
+                "code": "caption_overlap",
+                "severity": "warning",
+                "message": format!("captions '{}' and '{}' overlap", pair[0].id, pair[1].id),
+                "caption_ids": [pair[0].id, pair[1].id]
+            }));
+        }
+    }
+    let errors = findings
+        .iter()
+        .filter(|finding| finding["severity"] == "error")
+        .count();
+    let warnings = findings.len() - errors;
+    json!({
+        "passed": errors == 0,
+        "findings": findings,
+        "summary": {"errors": errors, "warnings": warnings},
+        "duration_ticks": duration.get()
+    })
+}
+
+fn tool_qc_report(session: &Arc<ProjectSession>) -> Result<Value, ToolError> {
+    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    Ok(qc_evaluate(session, bundle.project()))
+}
+
+// -------------------------------------------------------------- write tools
+
+fn project_diff(before: &Project, after: &Project) -> Value {
+    let clip_map = |project: &Project| -> BTreeMap<String, (String, Clip)> {
+        let mut map = BTreeMap::new();
+        for sequence in &project.sequences {
+            for track in &sequence.tracks {
+                for clip in &track.clips {
+                    map.insert(clip.id.to_string(), (track.id.to_string(), clip.clone()));
+                }
+            }
+        }
+        map
+    };
+    let before_clips = clip_map(before);
+    let after_clips = clip_map(after);
+    let mut clips_added = Vec::new();
+    let mut clips_removed = Vec::new();
+    let mut clips_changed = Vec::new();
+    for (id, (track_id, clip)) in &after_clips {
+        match before_clips.get(id) {
+            None => clips_added.push(clip_summary(track_id, clip)),
+            Some((_, old)) if old != clip => clips_changed.push(json!({
+                "id": id,
+                "track_id": track_id,
+                "before": clip_summary(track_id, old),
+                "after": clip_summary(track_id, clip)
+            })),
+            Some(_) => {}
+        }
+    }
+    for (id, (track_id, clip)) in &before_clips {
+        if !after_clips.contains_key(id) {
+            clips_removed.push(clip_summary(track_id, clip));
+        }
+    }
+
+    let asset_map = |project: &Project| -> BTreeMap<String, Asset> {
+        project
+            .assets
+            .iter()
+            .map(|asset| (asset.id.to_string(), asset.clone()))
+            .collect()
+    };
+    let before_assets = asset_map(before);
+    let after_assets = asset_map(after);
+    let mut assets_added = Vec::new();
+    let mut assets_removed = Vec::new();
+    for (id, asset) in &after_assets {
+        match before_assets.get(id) {
+            None => assets_added.push(asset_summary(asset)),
+            Some(old) if old != asset => assets_added.push(asset_summary(asset)),
+            Some(_) => {}
+        }
+    }
+    for (id, asset) in &before_assets {
+        if !after_assets.contains_key(id) {
+            assets_removed.push(asset_summary(asset));
+        }
+    }
+
+    let caption_map = |project: &Project| -> BTreeMap<String, Caption> {
+        project
+            .captions
+            .iter()
+            .map(|caption| (caption.id.to_string(), caption.clone()))
+            .collect()
+    };
+    let before_captions = caption_map(before);
+    let after_captions = caption_map(after);
+    let mut captions_added = Vec::new();
+    let mut captions_removed = Vec::new();
+    let mut captions_changed = Vec::new();
+    for (id, caption) in &after_captions {
+        match before_captions.get(id) {
+            None => captions_added.push(caption_summary(caption)),
+            Some(old) if old != caption => captions_changed.push(json!({
+                "id": id,
+                "before": caption_summary(old),
+                "after": caption_summary(caption)
+            })),
+            Some(_) => {}
+        }
+    }
+    for (id, caption) in &before_captions {
+        if !after_captions.contains_key(id) {
+            captions_removed.push(caption_summary(caption));
+        }
+    }
+
+    let transition_map = |project: &Project| -> BTreeMap<String, (String, Value)> {
+        let mut map = BTreeMap::new();
+        for sequence in &project.sequences {
+            for track in &sequence.tracks {
+                for transition in &track.transitions {
+                    map.insert(
+                        format!("{}:{}", track.id, transition.id),
+                        (
+                            track.id.to_string(),
+                            json!({
+                                "id": transition.id,
+                                "track_id": track.id,
+                                "kind": transition.kind,
+                                "at_ticks": transition.at.get(),
+                                "duration_ticks": transition.duration.get(),
+                                "enabled": transition.enabled
+                            }),
+                        ),
+                    );
+                }
+            }
+        }
+        map
+    };
+    let before_transitions = transition_map(before);
+    let after_transitions = transition_map(after);
+    let mut transitions_added = Vec::new();
+    let mut transitions_removed = Vec::new();
+    let mut transitions_changed = Vec::new();
+    for (key, (_, value)) in &after_transitions {
+        match before_transitions.get(key) {
+            None => transitions_added.push(value.clone()),
+            Some((_, old)) if old != value => transitions_changed.push(json!({
+                "key": key, "before": old, "after": value
+            })),
+            Some(_) => {}
+        }
+    }
+    for (key, (_, value)) in &before_transitions {
+        if !after_transitions.contains_key(key) {
+            transitions_removed.push(value.clone());
+        }
+    }
+
+    let track_map = |project: &Project| -> BTreeMap<String, Value> {
+        let mut map = BTreeMap::new();
+        for sequence in &project.sequences {
+            for track in &sequence.tracks {
+                map.insert(
+                    track.id.to_string(),
+                    json!({
+                        "id": track.id,
+                        "name": track.name,
+                        "enabled": track.enabled,
+                        "muted": track.muted,
+                        "solo": track.solo
+                    }),
+                );
+            }
+        }
+        map
+    };
+    let before_tracks = track_map(before);
+    let after_tracks = track_map(after);
+    let mut tracks_changed = Vec::new();
+    for (id, value) in &after_tracks {
+        if let Some(old) = before_tracks.get(id) {
+            if old != value {
+                tracks_changed.push(json!({"id": id, "before": old, "after": value}));
+            }
+        }
+    }
+
+    let count = clips_added.len()
+        + clips_removed.len()
+        + clips_changed.len()
+        + assets_added.len()
+        + assets_removed.len()
+        + captions_added.len()
+        + captions_removed.len()
+        + captions_changed.len()
+        + transitions_added.len()
+        + transitions_removed.len()
+        + transitions_changed.len()
+        + tracks_changed.len();
+    json!({
+        "count": count,
+        "clips": {"added": clips_added, "removed": clips_removed, "changed": clips_changed},
+        "assets": {"added": assets_added, "removed": assets_removed},
+        "captions": {"added": captions_added, "removed": captions_removed, "changed": captions_changed},
+        "transitions": {"added": transitions_added, "removed": transitions_removed, "changed": transitions_changed},
+        "tracks": {"changed": tracks_changed}
+    })
+}
+
+fn clip_summary(track_id: &str, clip: &Clip) -> Value {
+    json!({
+        "id": clip.id,
+        "track_id": track_id,
+        "name": clip.name,
+        "asset_id": clip.asset_id,
+        "start_ticks": clip.start.get(),
+        "duration_ticks": clip.duration.get(),
+        "end_ticks": clip.end().get(),
+        "source_start_ticks": clip.source_start.get(),
+        "effects": clip.effects.iter().map(|effect| effect.kind.clone()).collect::<Vec<_>>(),
+        "keyframe_count": clip.keyframes.len()
+    })
+}
+
+fn asset_summary(asset: &Asset) -> Value {
+    json!({
+        "id": asset.id,
+        "name": asset.name,
+        "kind": asset.kind,
+        "path": asset.path,
+        "duration_ticks": asset.duration.get()
+    })
+}
+
+fn caption_summary(caption: &Caption) -> Value {
+    json!({
+        "id": caption.id,
+        "text": caption.text,
+        "start_ticks": caption.range.start.get(),
+        "end_ticks": caption.range.end.get()
+    })
+}
+
+fn project_warnings(project: &Project) -> Vec<Value> {
+    let mut warnings = Vec::new();
+    let Some(sequence) = project.sequence() else {
+        return warnings;
+    };
+    for track in &sequence.tracks {
+        if track.kind != TrackKind::Video {
+            continue;
+        }
+        let mut cursor = Tick::ZERO;
+        for clip in &track.clips {
+            if clip.start > cursor {
+                warnings.push(json!({
+                    "code": "timeline_gap",
+                    "track_id": track.id,
+                    "start_ticks": cursor.get(),
+                    "end_ticks": clip.start.get(),
+                    "message": format!(
+                        "gap of {:.3}s on {} at {}",
+                        (clip.start - cursor).as_seconds_f64(),
+                        track.id,
+                        cursor.get()
+                    )
+                }));
+            }
+            cursor = cursor.max(clip.end());
+        }
+    }
+    let mut captions: Vec<&Caption> = project.captions.iter().collect();
+    captions.sort_by_key(|caption| caption.range.start);
+    for caption in &captions {
+        let chars = caption.text.chars().count();
+        let seconds = caption.range.duration().get() as f64 / TICKS_PER_SECOND as f64;
+        if seconds > 0.0 && chars as f64 / seconds > 25.0 {
+            warnings.push(json!({
+                "code": "caption_reading_speed",
+                "caption_id": caption.id,
+                "message": format!("caption '{}' exceeds 25 chars/sec", caption.id)
+            }));
+        }
+    }
+    for pair in captions.windows(2) {
+        if pair[0].range.end > pair[1].range.start {
+            warnings.push(json!({
+                "code": "caption_overlap",
+                "caption_ids": [pair[0].id, pair[1].id],
+                "message": format!("captions '{}' and '{}' overlap", pair[0].id, pair[1].id)
+            }));
+        }
+    }
+    warnings
+}
+
+fn dirty_ranges(before: &Project, after: &Project) -> Vec<[i64; 2]> {
+    let mut intervals: Vec<(i64, i64)> = Vec::new();
+    let mut collect = |project: &Project, only_changed: Option<&BTreeSet<String>>| {
+        for sequence in &project.sequences {
+            for track in &sequence.tracks {
+                for clip in &track.clips {
+                    if let Some(changed) = only_changed {
+                        if !changed.contains(clip.id.as_str()) {
+                            continue;
+                        }
+                    }
+                    intervals.push((clip.start.get(), clip.end().get()));
+                }
+            }
+        }
+    };
+    let before_clips: BTreeMap<String, Clip> = before
+        .sequences
+        .iter()
+        .flat_map(|sequence| sequence.tracks.iter())
+        .flat_map(|track| track.clips.iter())
+        .map(|clip| (clip.id.to_string(), clip.clone()))
+        .collect();
+    let after_clips: BTreeMap<String, Clip> = after
+        .sequences
+        .iter()
+        .flat_map(|sequence| sequence.tracks.iter())
+        .flat_map(|track| track.clips.iter())
+        .map(|clip| (clip.id.to_string(), clip.clone()))
+        .collect();
+    let changed: BTreeSet<String> = before_clips
+        .keys()
+        .chain(after_clips.keys())
+        .filter(|id| before_clips.get(*id) != after_clips.get(*id))
+        .cloned()
+        .collect();
+    if changed.is_empty() {
+        return Vec::new();
+    }
+    collect(before, Some(&changed));
+    collect(after, Some(&changed));
+    intervals.sort_unstable();
+    let mut merged: Vec<[i64; 2]> = Vec::new();
+    for (start, end) in intervals {
+        if let Some(last) = merged.last_mut() {
+            if start <= last[1] {
+                last[1] = last[1].max(end);
+                continue;
+            }
+        }
+        merged.push([start, end]);
+    }
+    merged
+}
+
+fn estimated_frames(ranges: &[[i64; 2]], rate: FrameRate) -> u64 {
+    let ticks_per_frame =
+        i128::from(TICKS_PER_SECOND) * i128::from(rate.den) / i128::from(rate.num.max(1));
+    let mut frames = 0i128;
+    for [start, end] in ranges {
+        let duration = i128::from((end - start).max(0));
+        if ticks_per_frame > 0 {
+            frames += (duration + ticks_per_frame - 1) / ticks_per_frame;
+        }
+    }
+    u64::try_from(frames).unwrap_or(u64::MAX)
+}
+
+fn preview_projection(
+    project: &Project,
+    base_revision: u64,
+    ops: &[Op],
+) -> Result<Value, ToolError> {
+    let mut candidate = project.clone();
+    let batch = OpBatch::new(base_revision, ops.to_vec());
+    apply_batch(&mut candidate, &batch).map_err(|err| validation_error(&err, base_revision))?;
+    let diff = project_diff(project, &candidate);
+    let warnings = project_warnings(&candidate);
+    let ranges = dirty_ranges(project, &candidate);
+    let frames = estimated_frames(&ranges, frame_rate(project));
+    Ok(json!({
+        "dry_run": true,
+        "ok": true,
+        "valid": true,
+        "base_revision": base_revision,
+        "projected_revision": base_revision.saturating_add(1),
+        "diff": diff,
+        "warnings": warnings,
+        "estimated": {
+            "op_count": ops.len(),
+            "dirty_ranges": ranges,
+            "frames": frames
+        }
+    }))
+}
+
+fn tool_op_preview(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let (project, current) = {
+        let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+        (bundle.project().clone(), bundle.revision())
+    };
+    let base_revision = revision_arg(args, false, current)?;
+    if base_revision != current {
+        return Err(stale_error(current, base_revision));
+    }
+    let ops = parse_ops(args, actor, &project)?;
+    preview_projection(&project, base_revision, &ops)
+}
+
+fn confirm_token(actor: &str, base_revision: u64, ops: &[Op]) -> String {
+    let ops_text = serde_json::to_string(ops).unwrap_or_default();
+    let material = format!("confirm|{actor}|{base_revision}|{ops_text}");
+    let digest = blake3::hash(material.as_bytes()).to_hex();
+    format!("confirm-{}", &digest[..16])
+}
+
+fn receipt_view(
+    action: &str,
+    receipt: &chamfer_ops::Receipt,
+    diff: Value,
+    warnings: Vec<Value>,
+    ranges: Vec<[i64; 2]>,
+    verified: bool,
+) -> Value {
+    json!({
+        "action": action,
+        "base_revision": receipt.base_revision,
+        "revision": receipt.revision,
+        "applied_ops": receipt.applied_ops,
+        "summary": receipt.summary,
+        "changed": diff,
+        "warnings": warnings,
+        "verified": verified,
+        "dirty_ranges": ranges
+    })
+}
+
+fn verify_readback(
+    session: &Arc<ProjectSession>,
+    expected_revision: u64,
+    expected_project: &Project,
+) -> bool {
+    Bundle::open(&session.path).is_ok_and(|disk| {
+        disk.revision() == expected_revision && disk.project() == expected_project
+    })
+}
+
+fn apply_via_bus(
+    session: &Arc<ProjectSession>,
+    actor: &str,
+    intent: Option<&str>,
+    base_revision: u64,
+    ops: Vec<Op>,
+) -> Result<(Value, bool), ToolError> {
+    let mut bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let current = bundle.revision();
+    if base_revision != current {
+        return Err(stale_error(current, base_revision));
+    }
+    let before = bundle.project().clone();
+    let op_count = ops.len();
+    let receipt = bundle
+        .apply(OpBatch::new(base_revision, ops))
+        .map_err(|err| store_apply_error(err, base_revision))?;
+    let after = bundle.project().clone();
+    let verified = verify_readback(session, receipt.revision, &after);
+    drop(bundle);
+    let diff = project_diff(&before, &after);
+    let warnings = project_warnings(&after);
+    let ranges = dirty_ranges(&before, &after);
+    let view = receipt_view("apply", &receipt, diff.clone(), warnings, ranges, verified);
+    session.publish(json!({
+        "type": "ops",
+        "action": "apply",
+        "actor": actor,
+        "intent": intent,
+        "revision": receipt.revision,
+        "applied_ops": receipt.applied_ops,
+        "summary": receipt.summary,
+        "changed_count": diff["count"],
+        "verified": verified
+    }));
+    let _ = op_count;
+    Ok((view, verified))
+}
+
+fn tool_op_apply(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let (project, current) = {
+        let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+        (bundle.project().clone(), bundle.revision())
+    };
+    let base_revision = revision_arg(args, true, current)?;
+    if base_revision != current {
+        return Err(stale_error(current, base_revision));
+    }
+    let ops = parse_ops(args, actor, &project)?;
+
+    if should_propose(actor, "op_apply") {
+        let projection = preview_projection(&project, base_revision, &ops)?;
+        let ops_text = serde_json::to_string(&ops).unwrap_or_default();
+        let proposal_id = format!(
+            "prop-{}",
+            &blake3::hash(format!("proposal|{base_revision}|{ops_text}").as_bytes()).to_hex()[..12]
+        );
+        return Ok(json!({
+            "proposal": true,
+            "applied": false,
+            "proposal_id": proposal_id,
+            "intent": arg_str(args, "intent"),
+            "base_revision": base_revision,
+            "projected_revision": base_revision.saturating_add(1),
+            "diff": projection["diff"],
+            "warnings": projection["warnings"],
+            "estimated": projection["estimated"],
+            "ops": ops,
+            "revision": current
+        }));
+    }
+
+    let destructive: Vec<Value> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| is_destructive_op(op))
+        .map(|(index, op)| {
+            json!({
+                "index": index,
+                "type": op_type_name(op)
+            })
+        })
+        .collect();
+    if !destructive.is_empty() && actor.mode == PermissionMode::Edit {
+        let token = confirm_token(&actor.name, base_revision, &ops);
+        let confirmed = match args.get("confirm") {
+            Some(Value::Bool(true)) => true,
+            Some(Value::String(value)) => value == &token,
+            _ => false,
+        };
+        if !confirmed {
+            return Err(ToolError::with_details(
+                "confirmation_required",
+                "destructive ops require a confirm token in edit mode",
+                json!({
+                    "confirm_token": token,
+                    "destructive_ops": destructive,
+                    "hint": "retry with confirm set to the token"
+                }),
+            ));
+        }
+    }
+
+    let intent = arg_str(args, "intent");
+    let (view, verified) =
+        apply_via_bus(session, &actor.name, intent.as_deref(), base_revision, ops)?;
+    Ok(json!({
+        "receipt": view,
+        "verified": verified,
+        "applied": true,
+        "revision": view["revision"].clone()
+    }))
+}
+
+fn op_type_name(op: &Op) -> &'static str {
+    match op {
+        Op::AddAsset { .. } => "add_asset",
+        Op::RemoveAsset { .. } => "remove_asset",
+        Op::AddClip { .. } => "add_clip",
+        Op::RemoveClip { .. } => "remove_clip",
+        Op::SplitClip { .. } => "split_clip",
+        Op::TrimClip { .. } => "trim_clip",
+        Op::MoveClip { .. } => "move_clip",
+        Op::AddEffect { .. } => "add_effect",
+        Op::RemoveEffect { .. } => "remove_effect",
+        Op::AddKeyframe { .. } => "add_keyframe",
+        Op::RemoveKeyframe { .. } => "remove_keyframe",
+        Op::AddCaption { .. } => "add_caption",
+        Op::RemoveCaption { .. } => "remove_caption",
+        Op::AddTransition { .. } => "add_transition",
+        Op::RemoveTransition { .. } => "remove_transition",
+        Op::SetTrackEnabled { .. } => "set_track_enabled",
+        Op::SetTrackAudio { .. } => "set_track_audio",
+    }
+}
+
+fn tool_undo(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let mut bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let current = bundle.revision();
+    if let Some(provided) = args.get("base_revision") {
+        let provided = provided
+            .as_u64()
+            .ok_or_else(|| ToolError::invalid("base_revision must be a non-negative integer"))?;
+        if provided != current {
+            return Err(stale_error(current, provided));
+        }
+    }
+    let before = bundle.project().clone();
+    let receipt = bundle.undo().map_err(|err| match err {
+        chamfer_store::StoreError::Engine(chamfer_ops::OpError::NothingToUndo) => {
+            ToolError::new("nothing_to_undo", "nothing to undo")
+        }
+        chamfer_store::StoreError::Engine(other) => validation_error(&other, current),
+        other => ToolError::new("store_error", other.to_string()),
+    })?;
+    let after = bundle.project().clone();
+    let verified = verify_readback(session, receipt.revision, &after);
+    drop(bundle);
+    let diff = project_diff(&before, &after);
+    let warnings = project_warnings(&after);
+    let ranges = dirty_ranges(&before, &after);
+    let view = receipt_view("undo", &receipt, diff.clone(), warnings, ranges, verified);
+    session.publish(json!({
+        "type": "ops",
+        "action": "undo",
+        "actor": actor.name,
+        "revision": receipt.revision,
+        "applied_ops": receipt.applied_ops,
+        "summary": receipt.summary,
+        "changed_count": diff["count"],
+        "verified": verified
+    }));
+    Ok(json!({
+        "receipt": view,
+        "verified": verified,
+        "revision": receipt.revision
+    }))
+}
+
+fn collect_files(root: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> Result<(), ToolError> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(root)
+        .map_err(|err| {
+            ToolError::new(
+                "io_error",
+                format!("cannot read '{}': {err}", root.display()),
+            )
+        })?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            if recursive {
+                collect_files(&path, recursive, out)?;
+            }
+        } else if is_media_path(&path) {
+            out.push(path);
+        }
+        if out.len() > MAX_IMPORT_FILES {
+            return Err(ToolError::with_details(
+                "too_large",
+                format!("import exceeds {MAX_IMPORT_FILES} files"),
+                json!({"max_files": MAX_IMPORT_FILES}),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn next_asset_id_from(used: &mut BTreeSet<String>) -> String {
+    let mut max = 0u64;
+    for id in used.iter() {
+        if let Some(suffix) = id.strip_prefix("asset-") {
+            if let Ok(number) = suffix.parse::<u64>() {
+                max = max.max(number);
+            }
+        }
+    }
+    let mut next = max + 1;
+    loop {
+        let candidate = format!("asset-{next}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        next += 1;
+    }
+}
+
+fn tool_media_import(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let recursive = arg_bool(args, "recursive").unwrap_or(true);
+    let mut raw_paths: Vec<String> = Vec::new();
+    if let Some(value) = args.get("paths").or_else(|| args.get("files")) {
+        let array = value
+            .as_array()
+            .ok_or_else(|| ToolError::invalid("'paths' must be an array of paths"))?;
+        for entry in array {
+            let text = entry
+                .as_str()
+                .ok_or_else(|| ToolError::invalid("each path must be a string"))?;
+            raw_paths.push(text.to_owned());
+        }
+    } else if let Some(path) = arg_str(args, "path").or_else(|| arg_str(args, "folder")) {
+        raw_paths.push(path);
+    }
+    if raw_paths.is_empty() {
+        return Err(ToolError::invalid(
+            "'paths', 'path', or 'folder' is required",
+        ));
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    for raw in &raw_paths {
+        let checked = actor.check_path(Path::new(raw), &session.path)?;
+        if !checked.exists() {
+            return Err(ToolError::with_details(
+                "not_found",
+                format!("import path '{}' does not exist", checked.display()),
+                json!({"path": checked.display().to_string()}),
+            ));
+        }
+        if checked.is_dir() {
+            collect_files(&checked, recursive, &mut files)?;
+        } else {
+            files.push(checked);
+        }
+        if files.len() > MAX_IMPORT_FILES {
+            return Err(ToolError::with_details(
+                "too_large",
+                format!("import exceeds {MAX_IMPORT_FILES} files"),
+                json!({"max_files": MAX_IMPORT_FILES}),
+            ));
+        }
+    }
+    files.sort();
+    files.dedup();
+    if files.is_empty() {
+        return Err(ToolError::with_details(
+            "invalid_request",
+            "no media files found in the given paths",
+            json!({"paths": raw_paths}),
+        ));
+    }
+    let (project, current) = {
+        let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+        (bundle.project().clone(), bundle.revision())
+    };
+    let mut known_assets: BTreeMap<PathBuf, String> = BTreeMap::new();
+    for asset in &project.assets {
+        let full = asset_path(&asset.path, &session.path);
+        let canonical = std::fs::canonicalize(&full).unwrap_or(full);
+        known_assets.insert(canonical, asset.id.to_string());
+    }
+    let backend = FfmpegBackend::discover().ok();
+    let mut used_assets: BTreeSet<String> = project
+        .assets
+        .iter()
+        .map(|asset| asset.id.to_string())
+        .collect();
+    let mut ops = Vec::new();
+    let mut imported = Vec::new();
+    let mut warnings = Vec::new();
+    for file in &files {
+        if let Some(existing) = known_assets.get(file) {
+            warnings.push(json!({
+                "code": "already_imported",
+                "asset_id": existing,
+                "path": file.display().to_string(),
+                "message": format!("media already imported as '{existing}'")
+            }));
+            continue;
+        }
+        let probe = backend
+            .as_ref()
+            .and_then(|backend| backend.probe(file).ok());
+        if probe.is_none() {
+            warnings.push(json!({
+                "code": "probe_failed",
+                "path": file.display().to_string(),
+                "message": "ffprobe could not probe this file; imported by extension"
+            }));
+        }
+        let name = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("asset")
+            .to_owned();
+        let asset_id = next_asset_id_from(&mut used_assets);
+        let mut asset = Asset::new(AssetId::new(&asset_id), name, file.display().to_string());
+        asset.kind = match &probe {
+            Some(probe) if probe.video.is_some() => AssetKind::Video,
+            Some(probe) if probe.audio.is_some() => AssetKind::Audio,
+            _ => kind_from_path(file),
+        };
+        asset.size_bytes = fs::metadata(file).ok().map(|meta| meta.len());
+        if let Some(probe) = &probe {
+            asset.duration = probe.duration;
+            if let Some(video) = &probe.video {
+                let (width, height) = video.display_dimensions();
+                asset.width = Some(width);
+                asset.height = Some(height);
+                asset.frame_rate = video.frame_rate;
+            }
+            if let Some(audio) = &probe.audio {
+                asset.sample_rate = Some(chamfer_time::SampleRate(audio.sample_rate));
+                asset.channels = Some(audio.channels);
+            }
+        }
+        ops.push(Op::AddAsset {
+            asset: asset.clone(),
+        });
+        imported.push(asset);
+    }
+    if ops.is_empty() {
+        return Ok(json!({
+            "applied": false,
+            "assets": [],
+            "warnings": warnings,
+            "receipt": Value::Null,
+            "verified": true,
+            "revision": current
+        }));
+    }
+    let (view, verified) = apply_via_bus(
+        session,
+        &actor.name,
+        arg_str(args, "intent").as_deref(),
+        current,
+        ops,
+    )?;
+    Ok(json!({
+        "applied": true,
+        "assets": imported,
+        "warnings": warnings,
+        "receipt": view,
+        "verified": verified,
+        "revision": view["revision"].clone()
+    }))
+}
+
+fn tool_analysis_start(session: &Arc<ProjectSession>, args: &Args) -> Result<Value, ToolError> {
+    let project = session
+        .bundle
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .project()
+        .clone();
+    let asset = match resolve_asset_arg(&project, args)? {
+        Some(asset) => asset,
+        None => project
+            .assets
+            .iter()
+            .find(|asset| asset.kind == AssetKind::Video)
+            .or_else(|| project.assets.first())
+            .cloned()
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    "analysis_start needs an imported asset; call media_import first",
+                )
+            })?,
+    };
+    let kinds: Vec<String> = match args.get("kinds") {
+        Some(Value::Array(values)) => {
+            let mut kinds = Vec::new();
+            for value in values {
+                let kind = value
+                    .as_str()
+                    .ok_or_else(|| ToolError::invalid("each kind must be a string"))?;
+                kinds.push(kind.to_owned());
+            }
+            kinds
+        }
+        Some(Value::String(text)) => text
+            .split(',')
+            .map(str::trim)
+            .filter(|kind| !kind.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        Some(Value::Null) | None => vec![
+            "transcript".to_owned(),
+            "scenes".to_owned(),
+            "beats".to_owned(),
+        ],
+        _ => return Err(ToolError::invalid("'kinds' must be an array or string")),
+    };
+    if kinds.is_empty() {
+        return Err(ToolError::invalid("'kinds' must contain at least one kind"));
+    }
+    let for_kind_payload = |kind: &str| -> Option<Value> {
+        match args.get("payload") {
+            Some(Value::Object(map)) => {
+                if kind == "transcript" && !map.contains_key("text") {
+                    let mut map = map.clone();
+                    if let Some(text) =
+                        arg_str(args, "text").or_else(|| arg_str(args, "transcript_text"))
+                    {
+                        map.insert("text".into(), Value::String(text));
+                    }
+                    Some(Value::Object(map))
+                } else {
+                    Some(Value::Object(map.clone()))
+                }
+            }
+            Some(Value::String(text)) if kind == "transcript" => Some(json!({"text": text})),
+            Some(Value::Null) | None => arg_str(args, "text")
+                .or_else(|| arg_str(args, "transcript_text"))
+                .filter(|_| kind == "transcript")
+                .map(|text| json!({"text": text})),
+            _ => None,
+        }
+    };
+    let duration = if asset.duration > Tick::ZERO {
+        asset.duration
+    } else {
+        Tick::from_seconds(10).map_err(|err| ToolError::internal(err.to_string()))?
+    };
+    let mut analyses = Map::new();
+    for kind in &kinds {
+        let payload = for_kind_payload(kind);
+        let data = analyze_kind(kind, duration, payload.as_ref())
+            .map_err(|err| ToolError::invalid(format!("invalid analysis request: {err}")))?;
+        let summary = match &data {
+            chamfer_index::AnalysisData::Transcript(transcript) => json!({
+                "word_count": transcript.words.len(),
+                "segment_count": transcript.segments.len()
+            }),
+            chamfer_index::AnalysisData::Scenes(scenes) => json!({
+                "cut_count": scenes.cuts.len()
+            }),
+            chamfer_index::AnalysisData::Beats(beats) => json!({
+                "bpm": beats.bpm,
+                "beat_count": beats.beats_ticks.len(),
+                "downbeat_count": beats.downbeats_ticks.len()
+            }),
+            chamfer_index::AnalysisData::Silence(silence) => json!({
+                "range_count": silence.ranges.len()
+            }),
+        };
+        {
+            let index = session.index.lock().unwrap_or_else(|err| err.into_inner());
+            index
+                .put_typed(asset.id.as_str(), &data)
+                .map_err(|err| ToolError::internal(format!("cannot store analysis: {err}")))?;
+        }
+        analyses.insert(kind.clone(), json!({"stored": true, "summary": summary}));
+    }
+    Ok(json!({
+        "asset_id": asset.id,
+        "status": "done",
+        "analyses": analyses,
+        "kinds": kinds
+    }))
+}
+
+fn update_job<F: FnOnce(&mut RenderJob)>(
+    session: &Arc<ProjectSession>,
+    job_id: &str,
+    update: F,
+) -> Option<RenderJob> {
+    let store = session.jobs.lock().unwrap_or_else(|err| err.into_inner());
+    let mut job = store.get(job_id).ok().flatten()?;
+    update(&mut job);
+    job.updated_ms = now_ms();
+    let _ = store.update(&job);
+    Some(job)
+}
+
+fn tool_render_start(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    handle_render_start(session, actor, args)
+}
+
+fn handle_render_start(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let output_input = arg_required_str(args, "output")?;
+    let output = actor.check_path(Path::new(&output_input), &session.path)?;
+    if output.is_dir() {
+        return Err(ToolError::invalid("output path must be a file"));
+    }
+    let (project, sequence, revision) = {
+        let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+        let project = bundle.project().clone();
+        let sequence = project
+            .sequence()
+            .cloned()
+            .ok_or_else(|| ToolError::invalid("project has no sequence"))?;
+        (project, sequence, bundle.revision())
+    };
+    let duration = sequence_duration(&sequence);
+    if duration <= Tick::ZERO {
+        return Err(ToolError::with_details(
+            "invalid_request",
+            "sequence has no clips to render",
+            json!({"duration_ticks": 0}),
+        ));
+    }
+    let start = arg_tick(args, &["start_ticks", "start"], sequence.frame_rate)?;
+    let end = arg_tick(args, &["end_ticks", "end"], sequence.frame_rate)?;
+    let range = match (start, end) {
+        (None, None) => None,
+        _ => {
+            let start = start.unwrap_or(Tick::ZERO);
+            let end = end.unwrap_or(duration);
+            if end <= start {
+                return Err(ToolError::invalid("render range end must be after start"));
+            }
+            if end > duration {
+                return Err(ToolError::with_details(
+                    "out_of_range",
+                    format!(
+                        "render range end {} exceeds sequence duration {}",
+                        end.get(),
+                        duration.get()
+                    ),
+                    json!({"end_ticks": end.get(), "duration_ticks": duration.get()}),
+                ));
+            }
+            Some(TimeRange::new(start, end).map_err(|err| ToolError::invalid(err.to_string()))?)
+        }
+    };
+    let crf = match arg_u64(args, "crf")? {
+        Some(value) if value > 51 => {
+            return Err(ToolError::invalid("crf must be between 0 and 51"));
+        }
+        Some(value) => Some(u32::try_from(value).unwrap_or(51)),
+        None => None,
+    };
+    let chunk_frames = arg_u64(args, "chunk_frames")?;
+    let preset = arg_str(args, "preset");
+    let request = json!({
+        "output": output.display().to_string(),
+        "crf": crf,
+        "range": range.map(|range| [range.start.get(), range.end.get()]),
+        "chunk_frames": chunk_frames,
+        "preset": preset,
+        "width": sequence.resolution.width,
+        "height": sequence.resolution.height,
+        "revision": revision
+    });
+    let job = {
+        let store = session.jobs.lock().unwrap_or_else(|err| err.into_inner());
+        let id = store
+            .next_id()
+            .map_err(|err| ToolError::internal(format!("job store error: {err}")))?;
+        let now = now_ms();
+        let job = RenderJob {
+            id,
+            kind: "export".into(),
+            status: JobStatus::Queued,
+            progress: 0.0,
+            output: output.display().to_string(),
+            error: None,
+            created_ms: now,
+            updated_ms: now,
+            request: request.clone(),
+            result: None,
+            cancel_requested: false,
+        };
+        store
+            .create(&job)
+            .map_err(|err| ToolError::internal(format!("job store error: {err}")))?;
+        job
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    session
+        .cancel_flags
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(job.id.clone(), cancel.clone());
+    session.publish(json!({
+        "type": "job",
+        "job_id": job.id,
+        "status": "queued",
+        "progress": 0.0,
+        "output": job.output
+    }));
+    let settings = ExportSettings {
+        output_path: output.clone(),
+        crf,
+        range,
+        chunk_frames,
+        keep_audio_wav: false,
+    };
+    let job_id = job.id.clone();
+    let session_clone = session.clone();
+    let output_clone = output.clone();
+    let spawn = std::thread::Builder::new()
+        .name(format!("chamfer-render-{job_id}"))
+        .spawn(move || {
+            run_render_job(
+                session_clone,
+                job_id,
+                project,
+                sequence,
+                settings,
+                cancel,
+                output_clone,
+            );
+        });
+    if let Err(err) = spawn {
+        let _ = update_job(session, &job.id, |job| {
+            job.status = JobStatus::Failed;
+            job.error = Some(format!("cannot start render thread: {err}"));
+        });
+        return Err(ToolError::internal(format!(
+            "cannot start render thread: {err}"
+        )));
+    }
+    Ok(json!({
+        "job_id": job.id,
+        "status": "queued",
+        "output": job.output,
+        "request": request,
+        "revision": revision
+    }))
+}
+
+fn run_render_job(
+    session: Arc<ProjectSession>,
+    job_id: String,
+    project: Project,
+    sequence: Sequence,
+    settings: ExportSettings,
+    cancel: Arc<AtomicBool>,
+    output: PathBuf,
+) {
+    let _ = update_job(&session, &job_id, |job| {
+        job.status = JobStatus::Running;
+    });
+    let result = (|| -> Result<chamfer_render::ExportResult, String> {
+        let backend = FfmpegBackend::discover()
+            .map_err(|err| format!("ffmpeg/ffprobe unavailable: {err}"))?;
+        let mut renderer = FrameRenderer::new(Arc::new(backend), Some(session.path.clone()));
+        let progress_session = session.clone();
+        let progress_job = job_id.clone();
+        let mut last_bucket = u32::MAX;
+        export_mp4(
+            &mut renderer,
+            &project,
+            &sequence,
+            &settings,
+            cancel.as_ref(),
+            |progress: &ExportProgress| {
+                let bucket = progress
+                    .frames_done
+                    .saturating_mul(20)
+                    .checked_div(progress.total_frames.max(1))
+                    .unwrap_or(20) as u32;
+                let state_bucket = (progress.stage == ExportStage::Video).then_some(bucket);
+                if state_bucket == Some(last_bucket) {
+                    return;
+                }
+                last_bucket = state_bucket.unwrap_or(u32::MAX);
+                let Some(job) = update_job(&progress_session, &progress_job, |job| {
+                    job.status = JobStatus::Running;
+                    job.progress = f64::from(progress.fraction.clamp(0.0, 1.0));
+                }) else {
+                    return;
+                };
+                progress_session.publish(json!({
+                    "type": "job",
+                    "job_id": progress_job,
+                    "status": "running",
+                    "stage": progress.stage.as_str(),
+                    "progress": job.progress,
+                    "frames_done": progress.frames_done,
+                    "total_frames": progress.total_frames
+                }));
+            },
+        )
+        .map_err(|err| err.to_string())
+    })();
+    let cancelled = cancel.load(Ordering::SeqCst);
+    let job = update_job(&session, &job_id, |job| match result {
+        Ok(result) => {
+            job.status = JobStatus::Done;
+            job.progress = 1.0;
+            job.error = None;
+            job.result = Some(json!({
+                "output": result.output_path.display().to_string(),
+                "width": result.width,
+                "height": result.height,
+                "frame_rate": format!("{}/{}", result.frame_rate.num, result.frame_rate.den),
+                "frames": result.frames,
+                "duration_ticks": result.duration_ticks.get(),
+                "bytes": result.bytes,
+                "audio_peak_db": result.audio_peak_db,
+                "limiter_gain": result.limiter_gain
+            }));
+            job.output = result.output_path.display().to_string();
+        }
+        Err(message) => {
+            if cancelled {
+                job.status = JobStatus::Cancelled;
+                job.error = Some("cancelled".into());
+            } else {
+                job.status = JobStatus::Failed;
+                job.error = Some(message);
+            }
+        }
+    });
+    session
+        .cancel_flags
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .remove(&job_id);
+    let _ = output;
+    if let Some(job) = job {
+        session.publish(json!({
+            "type": "job",
+            "job_id": job.id,
+            "status": job.status,
+            "progress": job.progress,
+            "output": job.output,
+            "error": job.error,
+            "result": job.result
+        }));
+    }
+}
+
+fn job_json(job: &RenderJob) -> Value {
+    json!({
+        "id": job.id,
+        "kind": job.kind,
+        "status": job.status,
+        "progress": job.progress,
+        "output": job.output,
+        "error": job.error,
+        "created_ms": job.created_ms,
+        "updated_ms": job.updated_ms,
+        "request": job.request,
+        "result": job.result,
+        "cancel_requested": job.cancel_requested
+    })
+}
+
+fn tool_job_status(session: &Arc<ProjectSession>, args: &Args) -> Result<Value, ToolError> {
+    let store = session.jobs.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(job_id) = arg_str(args, "job_id").or_else(|| arg_str(args, "id")) {
+        let job = store
+            .get(&job_id)
+            .map_err(|err| ToolError::internal(format!("job store error: {err}")))?
+            .ok_or_else(|| {
+                ToolError::with_details(
+                    "job_not_found",
+                    format!("job '{job_id}' not found"),
+                    json!({"job_id": job_id}),
+                )
+            })?;
+        return Ok(json!({"job": job_json(&job)}));
+    }
+    let jobs = store
+        .list()
+        .map_err(|err| ToolError::internal(format!("job store error: {err}")))?;
+    Ok(json!({
+        "count": jobs.len(),
+        "jobs": jobs.iter().map(job_json).collect::<Vec<_>>()
+    }))
+}
+
+fn tool_job_cancel(session: &Arc<ProjectSession>, args: &Args) -> Result<Value, ToolError> {
+    let job_id = arg_required_str(args, "job_id")?;
+    let current = {
+        let store = session.jobs.lock().unwrap_or_else(|err| err.into_inner());
+        store
+            .get(&job_id)
+            .map_err(|err| ToolError::internal(format!("job store error: {err}")))?
+            .ok_or_else(|| {
+                ToolError::with_details(
+                    "job_not_found",
+                    format!("job '{job_id}' not found"),
+                    json!({"job_id": job_id}),
+                )
+            })?
+    };
+    if current.status.is_terminal() {
+        return Err(ToolError::with_details(
+            "invalid_request",
+            format!("job '{job_id}' is already {}", current.status.as_str()),
+            json!({"job_id": job_id, "status": current.status}),
+        ));
+    }
+    let updated = {
+        let store = session.jobs.lock().unwrap_or_else(|err| err.into_inner());
+        store
+            .request_cancel(&job_id)
+            .map_err(|err| ToolError::internal(format!("job store error: {err}")))?
+            .ok_or_else(|| {
+                ToolError::with_details(
+                    "job_not_found",
+                    format!("job '{job_id}' not found"),
+                    json!({"job_id": job_id}),
+                )
+            })?
+    };
+    if let Some(flag) = session
+        .cancel_flags
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(&job_id)
+    {
+        flag.store(true, Ordering::SeqCst);
+    }
+    session.publish(json!({
+        "type": "job",
+        "job_id": updated.id,
+        "status": updated.status,
+        "cancel_requested": updated.cancel_requested
+    }));
+    Ok(json!({"job": job_json(&updated)}))
+}
+
+fn tool_recipe_run(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let recipe = arg_required_str(args, "recipe")?;
+    let options: Args = match args.get("options") {
+        None | Some(Value::Null) => Args::new(),
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => return Err(ToolError::invalid("'options' must be a JSON object")),
+    };
+    let plan = recipes::plan_recipe(session, &recipe, &options)?;
+    let project = session
+        .bundle
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .project()
+        .clone();
+    for batch in &plan.batches {
+        let limit = actor.max_batch_ops();
+        if batch.ops.len() > limit {
+            return Err(ToolError::with_details(
+                "too_large",
+                format!(
+                    "recipe batch has {} ops; actor limit is {limit}",
+                    batch.ops.len()
+                ),
+                json!({"ops": batch.ops.len(), "max_batch_ops": limit}),
+            ));
+        }
+        for op in &batch.ops {
+            for track in op_tracks(op) {
+                actor.check_track(&track)?;
+            }
+        }
+        if let Some(sequence) = project.sequence() {
+            actor.check_sequence(sequence.id.as_str())?;
+        }
+    }
+
+    if should_propose(actor, "recipe_run") {
+        let mut candidate = project.clone();
+        let mut base = session.revision();
+        let mut previews = Vec::new();
+        for batch in &plan.batches {
+            let before = candidate.clone();
+            apply_batch(&mut candidate, &OpBatch::new(base, batch.ops.clone()))
+                .map_err(|err| validation_error(&err, base))?;
+            let diff = project_diff(&before, &candidate);
+            let warnings = project_warnings(&candidate);
+            let ranges = dirty_ranges(&before, &candidate);
+            previews.push(json!({
+                "intent": batch.intent,
+                "op_count": batch.ops.len(),
+                "diff": diff,
+                "warnings": warnings,
+                "estimated": {
+                    "op_count": batch.ops.len(),
+                    "dirty_ranges": ranges,
+                    "frames": estimated_frames(&ranges, frame_rate(&candidate))
+                }
+            }));
+            base = base.saturating_add(1);
+        }
+        let ops_text = serde_json::to_string(
+            &plan
+                .batches
+                .iter()
+                .map(|batch| batch.ops.clone())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap_or_default();
+        let proposal_id = format!(
+            "prop-{}",
+            &blake3::hash(format!("recipe|{recipe}|{}|{ops_text}", session.revision()).as_bytes())
+                .to_hex()[..12]
+        );
+        return Ok(json!({
+            "proposal": true,
+            "applied": false,
+            "recipe": recipe,
+            "proposal_id": proposal_id,
+            "base_revision": session.revision(),
+            "projected_revision": base,
+            "batches": previews,
+            "warnings": plan.warnings,
+            "summary": plan.summary,
+            "verified": false,
+            "revision": session.revision()
+        }));
+    }
+
+    let mut receipt_views = Vec::new();
+    let mut all_verified = true;
+    for batch in &plan.batches {
+        let base = session.revision();
+        let (view, verified) = apply_via_bus(
+            session,
+            &actor.name,
+            Some(batch.intent.as_str()),
+            base,
+            batch.ops.clone(),
+        )?;
+        all_verified &= verified;
+        receipt_views.push(json!({"intent": batch.intent, "receipt": view}));
+    }
+
+    let mut qc = Value::Null;
+    let mut render_job = Value::Null;
+    if plan.qc {
+        let project_now = session
+            .bundle
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .project()
+            .clone();
+        let report = qc_evaluate(session, &project_now);
+        qc = report.clone();
+        if let Some(render_args) = &plan.render_args {
+            if report["passed"].as_bool() != Some(true) && arg_bool(args, "force") != Some(true) {
+                return Err(ToolError::with_details(
+                    "qc_failed",
+                    "QC found blocking errors; export not started",
+                    json!({"qc": report, "recipe": recipe}),
+                ));
+            }
+            let job = handle_render_start(session, actor, render_args)?;
+            render_job = job;
+        }
+    }
+
+    let receipts: Vec<Value> = receipt_views
+        .iter()
+        .map(|entry| entry["receipt"].clone())
+        .collect();
+    Ok(json!({
+        "proposal": false,
+        "applied": true,
+        "recipe": recipe,
+        "batches": receipt_views,
+        "receipts": receipts,
+        "verified": all_verified,
+        "warnings": plan.warnings,
+        "summary": plan.summary,
+        "qc": qc,
+        "render_job": render_job,
+        "revision": session.revision()
+    }))
+}
