@@ -426,6 +426,7 @@ pub fn op_tracks(op: &Op) -> Vec<String> {
         } => vec![target_track_id.to_string()],
         Op::AddAsset { .. }
         | Op::RemoveAsset { .. }
+        | Op::RelinkAsset { .. }
         | Op::AddCaption { .. }
         | Op::RemoveCaption { .. } => Vec::new(),
     }

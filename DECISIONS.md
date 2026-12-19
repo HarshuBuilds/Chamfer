@@ -25,6 +25,7 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 | [012](#adr-012--bundled-roboto-fonts-for-deterministic-captions) | Bundled Roboto fonts for deterministic captions | Accepted | 2026-12-18 |
 | [013](#adr-013--axum-http--websocket-server-and-hand-written-json-rpc-mcp-transports) | axum HTTP + WebSocket server and hand-written JSON-RPC MCP transports | Accepted | 2026-12-19 |
 | [014](#adr-014--actor-tokens-permissions-audit-log-and-sqlite-jobindex-stores) | Actor tokens, permissions, audit log, and SQLite job/index stores | Accepted | 2026-12-19 |
+| [015](#adr-015--desktop-ui-as-a-pure-client-with-embedded-server-and-audio-clock) | Desktop UI as a pure client with embedded server and audio clock | Accepted | 2026-12-19 |
 
 ---
 
@@ -193,6 +194,18 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 **Decision.** Bearer tokens map to `ActorConfig { name, mode, scopes, allowlist, tracks, sequence, ... }`. Modes are `read_only`, `suggest`, `edit`, and `autopilot`. Suggestions return proposals instead of mutating; destructive ops in `edit` mode return `confirmation_required` with a deterministic `confirm-<hash>` token; `read_only` denies all non-read tools; scopes restrict tool classes; folder allowlists canonicalize paths; `POST /v1/admin/revoke` flips a token into `killed`. Every tool call is appended to `logs/audit.jsonl` inside the project bundle with actor, tool, outcome, revision, and error code. Durable render jobs live in `jobs.sqlite` inside the bundle (`rusqlite`, bundled SQLite); on reopen, queued/running jobs become `interrupted`. The analysis index is `index.sqlite` in the bundle (`chamfer-index`), and `chamfer-index` provides deterministic analysis fixtures plus `analyze_kind`. Frame and contact-sheet PNGs are cached under `cache/frames/<key>.png` and `cache/sheets/<key>.png` with bounded LRU pruning.
 
 **Consequences.** No side-door mutations: `op_apply`, `undo`, `media_import`, `recipe_run`, and all write flows go through `Bundle::apply`/`undo`; receipts re-open the bundle from disk to compute `verified`. Tokens never appear in admin listings. The bundled SQLite build adds no system dependency. Real transcription/beat/silence analysis in M4 can replace the fixture payloads without changing tool schemas.
+
+---
+
+## ADR-015 — Desktop UI as a pure client with embedded server and audio clock
+
+**Status:** Accepted · 2026-12-19
+
+**Context.** M3 adds the desktop app (`chamfer-ui` in `apps/chamfer`). The UI must never become a second source of truth, must share the same command bus as HTTP/MCP/CLI so agents and humans collaborate live, and must stay usable while a native window and an embedded local server run in one process.
+
+**Decision.** `chamfer-ui` is a pure client: it reads immutable `DocumentSnapshot` values from the shared `ProjectSession` and sends every edit (move, trim, split, effect/keyframe/caption changes, relink, undo, redo, import, render) through `call_tool` as the local human actor. The desktop binary starts an embedded `chamfer-server` on `127.0.0.1` with the human owner and one agent actor, registers the UI's session with it, and drives the UI from live session events (activity feed, agent pulses, follow mode, proposals/approvals, per-agent undo, kill switch). Playback uses a 48 kHz audio sample clock as the master clock (audio output is not wired to a device in v1); J/K/L shuttle, looping, stepping, safe areas, compare, and proxy/original preview all stay in UI state, and preview frames come from the same `FrameRenderer::render_at` single evaluator as export (proxy downscales to a 540 px long edge). `chamfer-ops` gains `RelinkAsset { asset_id, path }` (undoable, validated, permission-tracked) for missing-media repair. Linked A/V uses a model-level heuristic (same asset, start, and duration on another video/audio track) because schema v2 has no link-group field. Redo is executed through `Bundle::redo` and publishes an `ops` event; suggest-mode proposals from `op_apply`/`recipe_run` are published as `proposal` events for the UI approval queue. Every committed batch autosaves through the store; a leftover journal on open is shown as recovered. The headless `HeadlessUi` harness drives the real `ChamferApp::ui` on an egui context (clearing texture deltas since there is no painter) for tests and the M3 gate demo. The `eframe`/`egui` `default_fonts` feature is disabled: the only bundled font data is Chamfer's Roboto regular/bold (ADR-012), which keeps third-party font licenses (`OFL-1.1`, `Ubuntu-font-1.0` in `epaint_default_fonts`) out of the dependency graph and keeps `cargo deny check licenses` green.
+
+**Consequences.** UI state is disposable and rebuilds from the session snapshot; stale edits surface a visible conflict with reload/retry instead of corrupting state. New UI capabilities that need new mutations must add a typed op and a tool path rather than mutating the bundle directly. Per-agent undo applies stored backward ops as a new batch when the target is not the latest revision. The M3 gate runs without a native window (frame-driven headless harness) and requires `ffmpeg`/`ffprobe`; real-window launch is checked manually.
 
 ---
 

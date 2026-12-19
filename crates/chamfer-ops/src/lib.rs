@@ -79,6 +79,10 @@ pub enum Op {
     RemoveAsset {
         asset_id: AssetId,
     },
+    RelinkAsset {
+        asset_id: AssetId,
+        path: String,
+    },
     AddClip {
         track_id: TrackId,
         clip: Clip,
@@ -210,6 +214,8 @@ pub enum OpError {
     AssetInUse(AssetId),
     #[error("duplicate asset id '{0}'")]
     DuplicateAsset(AssetId),
+    #[error("relink path for asset '{0}' must not be empty")]
+    InvalidRelinkPath(AssetId),
     #[error("duplicate clip id '{0}'")]
     DuplicateClip(ClipId),
     #[error("duplicate caption id '{0}'")]
@@ -591,6 +597,18 @@ pub fn invert_batch(
         }
     }
 
+    // Restore asset paths that were relinked.
+    for asset in &before.assets {
+        if let Some(new) = after.assets.iter().find(|new| new.id == asset.id) {
+            if new.path != asset.path {
+                ops.push(Op::RelinkAsset {
+                    asset_id: asset.id.clone(),
+                    path: asset.path.clone(),
+                });
+            }
+        }
+    }
+
     // Re-add captions that were removed or changed.
     for caption in &before.captions {
         if !after.captions.iter().any(|new| new == caption) {
@@ -892,6 +910,18 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<String, OpError> {
                 .ok_or_else(|| OpError::AssetNotFound(asset_id.clone()))?;
             project.assets.remove(position);
             Ok(format!("remove_asset {asset_id}"))
+        }
+        Op::RelinkAsset { asset_id, path } => {
+            if path.trim().is_empty() {
+                return Err(OpError::InvalidRelinkPath(asset_id.clone()));
+            }
+            let asset = project
+                .assets
+                .iter_mut()
+                .find(|asset| &asset.id == asset_id)
+                .ok_or_else(|| OpError::AssetNotFound(asset_id.clone()))?;
+            asset.path = path.clone();
+            Ok(format!("relink_asset {asset_id}"))
         }
         Op::AddClip {
             track_id,

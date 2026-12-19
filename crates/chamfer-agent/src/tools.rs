@@ -1908,6 +1908,17 @@ fn tool_op_apply(
             "prop-{}",
             &blake3::hash(format!("proposal|{base_revision}|{ops_text}").as_bytes()).to_hex()[..12]
         );
+        session.publish(json!({
+            "type": "proposal",
+            "proposal_id": proposal_id,
+            "actor": actor.name,
+            "tool": "op_apply",
+            "intent": arg_str(args, "intent"),
+            "base_revision": base_revision,
+            "ops": ops,
+            "diff": projection["diff"],
+            "warnings": projection["warnings"]
+        }));
         return Ok(json!({
             "proposal": true,
             "applied": false,
@@ -1969,6 +1980,7 @@ fn op_type_name(op: &Op) -> &'static str {
     match op {
         Op::AddAsset { .. } => "add_asset",
         Op::RemoveAsset { .. } => "remove_asset",
+        Op::RelinkAsset { .. } => "relink_asset",
         Op::AddClip { .. } => "add_clip",
         Op::RemoveClip { .. } => "remove_clip",
         Op::SplitClip { .. } => "split_clip",
@@ -2793,6 +2805,17 @@ fn tool_recipe_run(
             &blake3::hash(format!("recipe|{recipe}|{}|{ops_text}", session.revision()).as_bytes())
                 .to_hex()[..12]
         );
+        session.publish(json!({
+            "type": "proposal",
+            "proposal_id": proposal_id,
+            "actor": actor.name,
+            "tool": "recipe_run",
+            "recipe": recipe,
+            "base_revision": session.revision(),
+            "batches": plan.batches.iter().map(|batch| {
+                json!({"intent": batch.intent, "ops": batch.ops})
+            }).collect::<Vec<_>>()
+        }));
         return Ok(json!({
             "proposal": true,
             "applied": false,
