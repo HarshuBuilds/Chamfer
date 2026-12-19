@@ -17,7 +17,7 @@ For anything larger than a small fix, open an issue first so design and scope ca
 - Windows PowerShell 5.1 or PowerShell 7 (`pwsh`)
 - FFmpeg + ffprobe on `PATH` (required from M1 onward)
 
-The Cargo workspace and M1 render core are in place. Run the full gate before pushing:
+The Cargo workspace, M1 render core, and M2 agent surface are in place. Run the full gate before pushing:
 
 ```powershell
 cargo fmt --all -- --check
@@ -28,7 +28,7 @@ powershell -NoProfile -File scripts\progress.ps1 -Sync
 powershell -NoProfile -File scripts\progress.ps1
 ```
 
-Use `pwsh` instead of `powershell` on PowerShell 7, CI, Linux, or macOS. See [docs/demos/m0-gate.md](docs/demos/m0-gate.md) and [docs/demos/m1-gate.md](docs/demos/m1-gate.md) for the reproducible M0 CLI and M1 render/export demos.
+Use `pwsh` instead of `powershell` on PowerShell 7, CI, Linux, or macOS. See [docs/demos/m0-gate.md](docs/demos/m0-gate.md), [docs/demos/m1-gate.md](docs/demos/m1-gate.md), and [docs/demos/m2-gate.md](docs/demos/m2-gate.md) for the reproducible M0 CLI, M1 render/export, and M2 agent-over-MCP demos.
 
 ## Commit style
 
