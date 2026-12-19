@@ -83,6 +83,15 @@ pub enum Op {
         asset_id: AssetId,
         path: String,
     },
+    /// Add a track to the primary sequence (for example a second audio bus
+    /// for dialogue and music sidechain mixing).
+    AddTrack {
+        track: Track,
+    },
+    /// Remove an empty track from the primary sequence.
+    RemoveTrack {
+        track_id: TrackId,
+    },
     AddClip {
         track_id: TrackId,
         clip: Clip,
@@ -206,6 +215,10 @@ pub enum OpError {
     SequenceNotFound,
     #[error("track '{0}' not found")]
     TrackNotFound(TrackId),
+    #[error("duplicate track id '{0}'")]
+    DuplicateTrack(TrackId),
+    #[error("track '{0}' is not empty")]
+    TrackNotEmpty(TrackId),
     #[error("clip '{0}' not found")]
     ClipNotFound(ClipId),
     #[error("asset '{0}' not found")]
@@ -526,7 +539,20 @@ pub fn invert_batch(
         }
     }
 
-    // Restore track enabled flags.
+    // Remove tracks that were added by the batch.
+    for after_seq in &after.sequences {
+        let before_seq = before.sequence_by_id(&after_seq.id);
+        for after_track in &after_seq.tracks {
+            let existed = before_seq.is_some_and(|seq| seq.track(&after_track.id).is_some());
+            if !existed {
+                ops.push(Op::RemoveTrack {
+                    track_id: after_track.id.clone(),
+                });
+            }
+        }
+    }
+
+    // Restore track enabled flags and re-add tracks removed by the batch.
     for before_seq in &before.sequences {
         let Some(after_seq) = after.sequence_by_id(&before_seq.id) else {
             return Err(OpError::NonInvertible(format!(
@@ -536,10 +562,10 @@ pub fn invert_batch(
         };
         for before_track in &before_seq.tracks {
             let Some(after_track) = after_seq.track(&before_track.id) else {
-                return Err(OpError::NonInvertible(format!(
-                    "track '{}' is missing after the batch",
-                    before_track.id
-                )));
+                ops.push(Op::AddTrack {
+                    track: before_track.clone(),
+                });
+                continue;
             };
             if before_track.enabled != after_track.enabled {
                 ops.push(Op::SetTrackEnabled {
@@ -627,12 +653,18 @@ pub fn invert_batch(
             ))
         })?;
         for before_track in &before_seq.tracks {
-            let after_track = after_seq.track(&before_track.id).ok_or_else(|| {
-                OpError::NonInvertible(format!(
-                    "track '{}' is missing after the batch",
-                    before_track.id
-                ))
-            })?;
+            let Some(after_track) = after_seq.track(&before_track.id) else {
+                // The track was removed; it is re-added earlier and its clips
+                // are restored unchanged.
+                for clip in &before_track.clips {
+                    ops.push(Op::AddClip {
+                        track_id: before_track.id.clone(),
+                        clip: clip.clone(),
+                        overlap: OverlapPolicy::Override,
+                    });
+                }
+                continue;
+            };
             for clip in &before_track.clips {
                 let unchanged = after_track.clip(&clip.id).is_some_and(|new| new == clip);
                 if !unchanged {
@@ -922,6 +954,35 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<String, OpError> {
                 .ok_or_else(|| OpError::AssetNotFound(asset_id.clone()))?;
             asset.path = path.clone();
             Ok(format!("relink_asset {asset_id}"))
+        }
+        Op::AddTrack { track } => {
+            let sequence = first_sequence_mut(project)?;
+            if sequence
+                .tracks
+                .iter()
+                .any(|existing| existing.id == track.id)
+            {
+                return Err(OpError::DuplicateTrack(track.id.clone()));
+            }
+            if track.id.as_str().trim().is_empty() {
+                return Err(OpError::TrackNotFound(track.id.clone()));
+            }
+            sequence.tracks.push(track.clone());
+            Ok(format!("add_track {}", track.id))
+        }
+        Op::RemoveTrack { track_id } => {
+            let sequence = first_sequence_mut(project)?;
+            let position = sequence
+                .tracks
+                .iter()
+                .position(|track| &track.id == track_id)
+                .ok_or_else(|| OpError::TrackNotFound(track_id.clone()))?;
+            let track = &sequence.tracks[position];
+            if !track.clips.is_empty() || !track.transitions.is_empty() {
+                return Err(OpError::TrackNotEmpty(track_id.clone()));
+            }
+            sequence.tracks.remove(position);
+            Ok(format!("remove_track {track_id}"))
         }
         Op::AddClip {
             track_id,
