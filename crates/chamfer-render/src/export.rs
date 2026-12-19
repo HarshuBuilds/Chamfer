@@ -128,7 +128,54 @@ fn sibling_hidden(output: &Path, suffix: &str) -> PathBuf {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("output.mp4");
-    output.with_file_name(format!(".{name}.{suffix}"))
+    output.with_file_name(format!(".{name}.{}.{suffix}", std::process::id()))
+}
+
+/// Remove stale hidden temp files left by an export process killed mid-write
+/// (`.out.mp4.<pid>.*.tmp.*`). Returns how many files were removed.
+pub fn cleanup_stale_export_temps(output: &Path) -> usize {
+    let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return 0;
+    };
+    let file_name = output
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("output.mp4");
+    let prefix = format!(".{file_name}.");
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(&prefix)
+            && name.contains(".tmp.")
+            && entry.path().is_file()
+            && std::fs::remove_file(entry.path()).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Test-only crash injection for export: when
+/// `CHAMFER_TEST_CRASH_EXPORT_AT` names this point in a debug build, abort the
+/// process immediately to simulate a forced kill during export.
+fn export_crash_point(name: &str) {
+    #[cfg(debug_assertions)]
+    {
+        if let Ok(target) = std::env::var("CHAMFER_TEST_CRASH_EXPORT_AT") {
+            if target == name {
+                std::process::exit(137);
+            }
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = name;
+    }
 }
 
 fn render_frame(
@@ -215,6 +262,11 @@ where
             std::fs::create_dir_all(parent)?;
         }
     }
+    let _ = cleanup_stale_export_temps(&output_path);
+    // Encode to a hidden sibling temp file and atomically rename it onto the
+    // final output only after the complete file is written, so a forced kill
+    // mid-export never leaves a partial file at the output path.
+    let temp_output = sibling_hidden(&output_path, "output.tmp.mp4");
     let audio_path = if settings.keep_audio_wav {
         output_path.with_extension("wav")
     } else {
@@ -222,7 +274,7 @@ where
     };
     let chunk_paths: Vec<PathBuf> = match settings.chunk_frames {
         Some(size) if size > 0 && total_frames > size => (0..total_frames.div_ceil(size))
-            .map(|index| sibling_hidden(&output_path, &format!("chunk-{index:03}.mp4")))
+            .map(|index| sibling_hidden(&output_path, &format!("chunk-{index:03}.tmp.mp4")))
             .collect(),
         _ => Vec::new(),
     };
@@ -287,6 +339,7 @@ where
         );
         chamfer_audio::write_wav_f32(&audio_path, &audio_buffer)?;
         let audio_peak_db = chamfer_audio::peak_dbfs(&audio_buffer.samples);
+        export_crash_point("after_audio_mix");
 
         // 2. Frame loop + encode.
         let mut frames_done = 0u64;
@@ -328,6 +381,9 @@ where
                     }
                     encoder.write_frame(&frame)?;
                     frames_done += 1;
+                    if frames_done == 1 {
+                        export_crash_point("mid_encode");
+                    }
                     on_progress(&ExportProgress {
                         stage: ExportStage::Video,
                         frames_done,
@@ -350,11 +406,11 @@ where
             renderer.backend().concat_segments(
                 &chunk_paths,
                 Some(audio_path.as_path()),
-                &output_path,
+                &temp_output,
             )?;
         } else {
             let job = EncodeJob {
-                output_path: output_path.clone(),
+                output_path: temp_output.clone(),
                 width,
                 height,
                 frame_rate: sequence.frame_rate,
@@ -384,6 +440,9 @@ where
                 }
                 encoder.write_frame(&frame)?;
                 frames_done += 1;
+                if frames_done == 1 {
+                    export_crash_point("mid_encode");
+                }
                 on_progress(&ExportProgress {
                     stage: ExportStage::Video,
                     frames_done,
@@ -403,6 +462,12 @@ where
             return Err(RenderError::Cancelled);
         }
 
+        // Atomically publish the completed export. If the process is killed
+        // before this rename, any previous output at `output_path` stays
+        // intact and the partial temp file is cleaned up on the next export.
+        export_crash_point("before_rename");
+        std::fs::rename(&temp_output, &output_path)?;
+        export_crash_point("after_rename");
         let bytes = std::fs::metadata(&output_path)?.len();
         let duration_ticks = sequence
             .frame_rate
@@ -519,11 +584,11 @@ where
     })();
 
     if result.is_err() {
+        let _ = std::fs::remove_file(&temp_output);
         let _ = std::fs::remove_file(&audio_path);
         for chunk in &chunk_paths {
             let _ = std::fs::remove_file(chunk);
         }
-        let _ = std::fs::remove_file(&output_path);
     } else {
         for chunk in &chunk_paths {
             let _ = std::fs::remove_file(chunk);
