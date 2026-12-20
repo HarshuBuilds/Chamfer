@@ -74,6 +74,41 @@ API.
   export never replaces an existing output (see [recovery.md](recovery.md)).
 - QC threshold and finding details: [qc.md](qc.md).
 
+## Agent tool parity, recipes, and workflow wrappers
+
+Every tool listed by `chamfer tool list` runs through the same agent bus as
+HTTP, WebSocket, and MCP, so permissions, scopes, locks, audit rows, receipts,
+and undo history match. These commands accept `--actor NAME` (default `cli`)
+and `--mode read_only|suggest|edit|autopilot` (default `autopilot`); `--json`
+prints the `{ok, tool, revision, data}` envelope.
+
+| Command | What it does |
+|---|---|
+| `tool list [--query TEXT]` | List every agent tool with its description. |
+| `tool schema <TOOL>` | Print the tool's JSON Schema descriptor (`name`, `description`, `inputSchema`). |
+| `tool call <BUNDLE> <TOOL> [--args JSON \| --args-file FILE]` | Call any agent tool through the shared permission and op bus. `--args-file -` reads stdin; the command prints the tool envelope. |
+| `recipe list` | List built-in skill recipes and what they do. |
+| `recipe run <BUNDLE> <RECIPE> [--options JSON \| --options-file FILE] [--force] [--wait]` | Run a built-in recipe through the op bus; `--wait` polls render jobs queued by the recipe and reports them under `waited_jobs`. |
+| `analysis start <BUNDLE> [--asset A] [--kinds LIST] [--engine E] [--model-path P] [--text T] [--payload JSON] [--queue-only] [--refresh]` | Run or queue content-hash-cached analysis (`transcript`, `silence`, `scenes`, `beats`, `subjects`). |
+| `analysis status <BUNDLE> [--asset A] [--job-key KEY]` | List analysis jobs or show one job with its state. |
+| `analysis cancel <BUNDLE> --job-key KEY` | Cancel a queued or interrupted analysis job. |
+| `captions export <BUNDLE> [--format srt\|vtt] [-o FILE]` | Export timeline captions to a file, or print them to stdout when `-o` is omitted. |
+| `captions import <BUNDLE> <FILE> [--append] [--style PRESET\|JSON]` | Import SRT/VTT captions as an undoable batch (replaces existing captions unless `--append`). |
+| `jobs list <BUNDLE>` / `jobs status <BUNDLE> <JOB_ID>` / `jobs cancel <BUNDLE> <JOB_ID>` / `jobs wait <BUNDLE> <JOB_ID>` | Inspect, cancel, or wait for durable render jobs. |
+| `variants <BUNDLE> --output-dir DIR [--basename NAME] [--presets LIST] [--scale N] [--focus-x N] [--focus-y N] [--crf N] [--preset NAME] [--target-lufs N] [--true-peak-db N] [--wait]` | Queue 16:9/9:16/1:1/4:5 exports with cover reframing; `--presets` is a comma list of ratio names. |
+| `loudness <BUNDLE> [--target-lufs N] [--true-peak-db N]` | Measure EBU R128 integrated loudness, true peak, per-bus levels, and gain-to-target preview. |
+| `relink <BUNDLE> [--asset ID --path FILE] [--folder DIR] [--dry-run]` | List missing media, relink one asset, or scan a folder for matching file names. |
+
+```powershell
+chamfer --json tool list
+chamfer tool call Demo.chamfer project_summary --json
+chamfer recipe run Demo.chamfer rough-cut --options '{"asset_id":"asset-1","duration":"5s"}' --json
+chamfer variants Demo.chamfer --output-dir variants --presets 9:16,1:1 --wait --json
+```
+
+- Tool schemas are the same descriptors MCP exposes via `tools/list`; see
+  [mcp-setup.md](mcp-setup.md) and [shortform-workflows.md](shortform-workflows.md).
+
 ## Version and FFmpeg setup
 
 | Command | What it does |
