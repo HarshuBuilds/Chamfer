@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+chamfer-agent = { workspace = true }
 chamfer-audio = { workspace = true }
 chamfer-compositor = { workspace = true }
 chamfer-media = { workspace = true }
