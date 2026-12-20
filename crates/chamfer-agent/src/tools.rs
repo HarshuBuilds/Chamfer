@@ -3626,6 +3626,7 @@ fn tool_render_variants(
             keep_audio_wav: false,
             target_lufs,
             true_peak_db,
+            revision,
             ..ExportSettings::new(output.clone())
         };
         let job_id = job.id.clone();
@@ -3830,6 +3831,7 @@ fn handle_render_start(
         qc_report_path: None,
         qc_config,
         encoder: Default::default(),
+        revision,
     };
     let job_id = job.id.clone();
     let session_clone = session.clone();
@@ -3941,7 +3943,8 @@ fn run_render_job(
                 "loudness_before_lufs": result.loudness_before_lufs,
                 "loudness_gain_db": result.loudness_gain_db,
                 "qc": result.qc.brief(),
-                "qc_report": result.qc_report_path.display().to_string()
+                "qc_report": result.qc_report_path.display().to_string(),
+                "manifest": result.manifest_path.display().to_string()
             }));
             job.output = result.output_path.display().to_string();
         }
