@@ -121,8 +121,10 @@ queues the vertical main cut plus `16:9`, `1:1`, and `4:5` variants unless
 
 ## Tool and recipe reference
 
-- New tools (30 total; `media_relink` added in M5-04): `analysis_status`, `analysis_cancel`, `captions_export`,
-  `captions_import`, `loudness_get`, `render_variants`.
+- Tools (54 total as of M6): the short-form tools added in M4 are `analysis_status`, `analysis_cancel`, `captions_export`,
+  `captions_import`, `loudness_get`, `render_variants`; `media_relink` was added in M5-04.
+  M6 adds branches, locks, keyframe curves, scopes, LUTs, plugins/skills, visual search,
+  and subject tracking — see [mcp-setup.md](mcp-setup.md) for the full tool table.
 - Recipes (9 total): `rough-cut`, `silence-cut`, `caption`, `vertical-reframe`,
   `beat-sync`, `music-duck`, `qc-deliver`, `filler-cut`, `shortform`.
 - Per-recipe docs: [docs/skills/](skills/README.md).
