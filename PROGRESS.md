@@ -5,16 +5,16 @@
 
 - **Last updated:** 2026-12-20
 - **Current milestone:** M5
-- **Active task:** M5-10
-- **Overall progress:** 66/78 (84%)
+- **Active task:** none
+- **Overall progress:** 67/78 (85%)
 
 ## Now
 
 ### Current focus
-M5-10 — complete the alpha gate review and update the roadmap for M6.
+M5-09 external tester program remains blocked on 10 real external testers; alpha gate review completed and records GATE NOT PASSED.
 
 ### In progress
-M5-10: write the alpha gate review checklist with honest gate status, record the M5-09 external-tester blocker, and update ROADMAP.md for M6.
+_none_ (M5-10 Done; M5-09 Blocked; M6 not started because M5 gate is unmet).
 
 ### Blocked
 - **M5-09 — external tester program (10 testers):** Blocked on external human testers. Prepared the tester kit (`docs/alpha-testers.md`), intake log (`docs/qa/alpha-tester-log.md`, 0/10 completed), diagnostics script (`scripts/tester-diagnostics.ps1`), release feedback templates (`.github/ISSUE_TEMPLATE/bug_report.yml`, `feedback.yml`), and public recruitment issue https://github.com/HarshuBuilds/Chamfer/issues/8. An AI agent cannot recruit and wait for 10 real external users to install the artifact, export real videos, and submit reports; recording completions or triage outcomes without them would fabricate evidence (forbidden by AGENTS.md). **Unblocks when** 10 external testers complete the kit (install published artifact, export a real video, submit diagnostics/report) and all reports are triaged/fixed.
@@ -27,6 +27,7 @@ M5-10: write the alpha gate review checklist with honest gate status, record the
 5. M6-05 — Continue M6 task list after gate review
 
 ### Handoff
+- M5-10 alpha gate review Done with outcome **GATE NOT PASSED** pending M5-09: checklist in `docs/qa/alpha-gate-review.md` (signed off in session log), `ROADMAP.md` M6 entry criteria and post-alpha sequencing updated; M6 not started. Final tree gates: `cargo fmt --all -- --check` PASS, `cargo clippy --workspace --all-targets -- -D warnings` PASS, `cargo test --workspace` 54 suites `test result: ok` exit 0, `cargo deny check` advisories/bans/licenses/sources ok. Next session: wait for real external testers via issue #8 / shared release URL; do not start M6 until M5-09 completes and gate is re-signed. Working branch `deepai-code/complete-m5-milestone` has all M5-01..M5-08 + M5-10 Done and M5-09 Blocked; PR to `master` opened for user merge.
 - M5-09 external tester program Blocked (see Blocked section): kit `docs/alpha-testers.md`, intake log `docs/qa/alpha-tester-log.md` (0/10, no fabricated results), `scripts/tester-diagnostics.ps1` tested against `target/onboarding-demo/MyFirst.chamfer` (exit 0, writes version/setup/OS/GPU/FFmpeg/QC info), GitHub issue #8 call for testers opened at https://github.com/HarshuBuilds/Chamfer/issues/8. Next session: once real testers complete the kit, record them in the log, triage reports (P0/P1/P2), fix blockers with regression tests, then rerun M5-10 gate review; do not mark M5-09 Done without 10 real completions.
 - M5-08 alpha release Done: tag `v0.1.0-alpha` at commit `b4ea240252a7` (annotated tag pushed to origin), GitHub prerelease published at https://github.com/HarshuBuilds/Chamfer/releases/tag/v0.1.0-alpha with assets `chamfer-0.1.0-windows-x64.zip` (22,099,124 B, SHA256 `194b2139ac5c4cb295f14eab66902252daee429c1278a7b6cbae4727878adfb7`), `chamfer-0.1.0-windows-x64.msi` (18,497,536 B, SHA256 `343c6fb87e990287a64c423b29a2aafb8acd3d1a0f5230702c9919997ef832a0`), `SHA256SUMS.txt` (193 B, SHA256 `702a58f68735237b4b30ee10635c58007ad0dc87813ba93f23126a164efdace2`); published body includes release notes + checksum block; `isDraft=false`, `isPrerelease=true`. Release notes/known limitations: `docs/release-notes/v0.1.0-alpha.md`; feedback channel: GitHub issue templates `.github/ISSUE_TEMPLATE/bug_report.yml` and `feedback.yml` + link from README/troubleshooting. Rebuilt release packaging from tag commit (`Portable package version: 0.1.0 commit b4ea240252a7`) and `scripts/test-package-windows.ps1` PASS (checksums, ZIP, MSI install/uninstall, clean-PATH local FFmpeg, installed export 22,450 B).
 - M5-07 onboarding docs Done: added `docs/getting-started.md` (install → FFmpeg setup → init/import/add-clip V1+A1/caption/render-frame/export/QC; desktop + MCP pointers), `docs/mcp-setup.md` (stdio client JSON config, actor spec/modes, HTTP routes/auth, 30-tool table, agent loop, troubleshooting), `docs/cli-reference.md` (all subcommands/flags, `--renderer`, `--encoder`, setup/version, env vars, PowerShell JSON quoting note), `docs/troubleshooting.md` (install/packaging, FFmpeg, GPU/codec, offline media/relink, QC failures, VFR/rotation, crash recovery, MCP/permissions, bug-report checklist); expanded `docs/skills/README.md` with invocation (`recipe_run`, suggest/edit, `force`) and linked `docs/shortform-workflows.md` tool count 29→30 with `media_relink`; updated `README.md` status/start-here links and `docs/windows-install.md` troubleshooting/QA links. Verified quickstart end to end on 2026-12-20: 1080x1920 30fps 2s clip + linked A1 audio + karaoke caption; `render-frame` PNG; `export --renderer cpu --encoder software` 60 frames 948,868 bytes, QC PASS 0 errors/0 warnings; independent `qc --fail-on-error` PASS; MCP stdio smoke: server `chamfer 0.1.0`, protocol `2024-11-05`, 30 tools incl `media_relink`, 9 prompts, `capabilities` ok, daemon exit 0; relative markdown links checked OK; fmt/clippy/deny PASS (workspace tests PASS at M5-06; docs-only changes since). Fixed quickstart caption example to use `--style-param preset=karaoke` after discovering PowerShell 5.1 strips embedded JSON quotes (documented in CLI reference and troubleshooting).
@@ -84,9 +85,9 @@ M5-10: write the alpha gate review checklist with honest gate status, record the
 | M2 | Agent MVP | 11/11 | Done | Weeks 10-13 |
 | M3 | Desktop MVP | 11/11 | Done | Weeks 14-21 |
 | M4 | Short-form workflows | 11/11 | Done | Weeks 22-27 |
-| M5 | Alpha hardening | 8/10 | In progress | Weeks 28-33 |
+| M5 | Alpha hardening | 9/10 | In progress | Weeks 28-33 |
 | M6 | Depth | 0/10 | Not started | Ongoing |
-| **Total** | | 66/78 (84%) | | |
+| **Total** | | 67/78 (85%) | | |
 <!-- progress:summary:end -->
 
 ## Task board
@@ -201,7 +202,7 @@ Tasks are worked in order unless a task is blocked. At most one task may be `In 
 | M5-07 | Write onboarding docs (install, first project, MCP setup for agents, CLI reference, skills, troubleshooting) | A new user follows the docs to a first export without help | Done | 2026-12-20 | Docs added: `docs/getting-started.md`, `docs/mcp-setup.md`, `docs/cli-reference.md`, `docs/troubleshooting.md`, expanded `docs/skills/README.md`; quickstart verified → 60-frame 1080x1920 export 948,868 B QC PASS 0 errors/0 warnings; MCP stdio smoke 30 tools/9 prompts PASS; links OK; fmt/clippy/deny PASS |
 | M5-08 | Cut the alpha release: tag, release notes, known limitations, feedback channel | Release artifacts and notes are published on GitHub | Done | 2026-12-20 | Tag `v0.1.0-alpha` @ `b4ea240252a7`; GitHub prerelease https://github.com/HarshuBuilds/Chamfer/releases/tag/v0.1.0-alpha with ZIP/ MSI/ SHA256SUMS; package test PASS; `docs/release-notes/v0.1.0-alpha.md`; issue templates for feedback |
 | M5-09 | Run the external tester program (10 testers) and triage all reports | 10 testers finish real videos and blockers are fixed | Blocked | - | - |
-| M5-10 | Complete the alpha gate review and update the roadmap for M6 | Gate checklist is signed off in a session log entry | In Progress | - | - |
+| M5-10 | Complete the alpha gate review and update the roadmap for M6 | Gate checklist is signed off in a session log entry | Done | 2026-12-20 | `docs/qa/alpha-gate-review.md` checklist signed off in session log with outcome GATE NOT PASSED (M5-09 blocked, 0/10 external testers); `ROADMAP.md` M6 entry criteria/sequencing updated; final gates fmt/clippy PASS, `cargo test --workspace` 54 suites ok exit 0, deny PASS; commit `77cc5e7` |
 
 ### M6 — Depth (Ongoing)
 
@@ -265,3 +266,4 @@ Append one row per work session. Do not edit or delete older rows.
 | 2026-12-20 | M5 agent | M5-06 Done: Windows QA matrix PASS (GPU/QSV, CPU fallback, VFR, rotation, 1080x1920 portrait, odd frame rates); added `--renderer` fallback flag; fixed frozen-frame QC false positive and commit stamping; fmt/clippy/workspace tests/deny PASS; `docs/qa/windows-alpha.md` | - | M5-07 |
 | 2026-12-20 | M5 agent | M5-07 Done: onboarding docs (getting started, MCP setup, CLI reference, skills, troubleshooting) + README links; quickstart first export + MCP smoke verified; fmt/clippy/deny PASS | - | M5-08 |
 | 2026-12-20 | M5 agent | M5-08 Done: alpha release v0.1.0-alpha tagged and published on GitHub (prerelease) with ZIP, MSI, SHA256SUMS and release notes/known limitations; feedback issue templates added; package validation PASS | - | M5-09 |
+| 2026-12-20 | M5 agent | M5-09 tester kit (`docs/alpha-testers.md`, log `docs/qa/alpha-tester-log.md` 0/10, `scripts/tester-diagnostics.ps1`, GitHub issue #8) Blocked on 10 real external humans (cannot fabricate completions/triage); M5-10 gate review signed off as GATE NOT PASSED in `docs/qa/alpha-gate-review.md` and ROADMAP M6 entry criteria/sequencing updated; final gates fmt/clippy PASS, `cargo test --workspace` 54 suites ok exit 0, deny PASS | `b4ea240`, `77cc5e7` | M6-01 (only after M5-09 unblocks and gate passes) |
