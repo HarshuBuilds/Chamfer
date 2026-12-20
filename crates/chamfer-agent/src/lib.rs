@@ -9,6 +9,7 @@ pub mod audit;
 pub mod demo;
 pub mod error;
 pub mod jobs;
+pub mod locks;
 pub mod mcp;
 pub mod permissions;
 pub mod recipes;
