@@ -11,11 +11,13 @@ pub mod otio;
 pub mod parity;
 pub mod quick;
 pub mod setup;
+pub mod verify;
 
 pub use m1::{
     CaptionAddArgs, ContactSheetArgs, EffectAddArgs, ExportArgs, KeyframeAddArgs, QcArgs,
     RenderFrameArgs, TrackAudioArgs, TransitionAddArgs,
 };
+pub use verify::VerifyArgs;
 
 use chamfer_media::{FfmpegBackend, MediaBackend};
 use chamfer_model::{Asset, AssetId, AssetKind, Clip, ClipId, Project, Resolution, TrackId};
@@ -159,6 +161,8 @@ pub enum Command {
     Export(ExportArgs),
     /// Run the QC engine and write `qc_report.json`.
     Qc(QcArgs),
+    /// Verify an export against `export_manifest.json` and the current bundle.
+    Verify(VerifyArgs),
     /// Agent tool surface: list, describe, and call tools through the shared bus.
     Tool(parity::ToolArgs),
     /// Built-in skill recipes: list and run.
@@ -379,6 +383,7 @@ pub fn execute(cli: Cli) -> Result<String, CliError> {
         Command::ContactSheet(args) => m1::cmd_contact_sheet(args, json_output),
         Command::Export(args) => m1::cmd_export(args, json_output),
         Command::Qc(args) => m1::cmd_qc(args, json_output),
+        Command::Verify(args) => verify::cmd_verify(args, json_output),
         Command::Tool(args) => parity::cmd_tool(args, json_output),
         Command::Recipe(args) => parity::cmd_recipe(args, json_output),
         Command::Analysis(args) => parity::cmd_analysis(args, json_output),
