@@ -269,7 +269,7 @@ fn read_tools_return_compact_data_with_revision() {
         .unwrap()
         .iter()
         .any(|kind| kind == "transform"));
-    assert_eq!(caps.data["tools"].as_array().unwrap().len(), 30);
+    assert_eq!(caps.data["tools"].as_array().unwrap().len(), 54);
     let qc = call_tool(
         &fx.session,
         &a,
