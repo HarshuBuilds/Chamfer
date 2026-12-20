@@ -7,6 +7,7 @@
 pub mod interchange;
 pub mod m1;
 pub mod otio;
+pub mod parity;
 pub mod setup;
 
 pub use m1::{
@@ -66,6 +67,14 @@ pub enum CliError {
     Model(#[from] chamfer_model::ModelError),
     #[error(transparent)]
     Render(#[from] chamfer_render::RenderError),
+    #[error(transparent)]
+    Agent(#[from] chamfer_agent::ToolError),
+    #[error("job '{job_id}' ended with status {status}: {message}")]
+    JobFailed {
+        job_id: String,
+        status: String,
+        message: String,
+    },
 }
 
 impl From<StoreError> for CliError {
@@ -145,6 +154,22 @@ pub enum Command {
     Export(ExportArgs),
     /// Run the QC engine and write `qc_report.json`.
     Qc(QcArgs),
+    /// Agent tool surface: list, describe, and call tools through the shared bus.
+    Tool(parity::ToolArgs),
+    /// Built-in skill recipes: list and run.
+    Recipe(parity::RecipeArgs),
+    /// Analysis jobs: start, status, or cancel indexed analysis.
+    Analysis(parity::AnalysisArgs),
+    /// Timeline captions as SRT/VTT: export or import.
+    Captions(parity::CaptionsArgs),
+    /// Durable render jobs: list, status, cancel, or wait.
+    Jobs(parity::JobsArgs),
+    /// Queue platform variants (16:9, 9:16, 1:1, 4:5) with cover reframing.
+    Variants(parity::VariantsArgs),
+    /// Measure EBU R128 integrated loudness and true peak of the mix.
+    Loudness(parity::LoudnessArgs),
+    /// List missing media or relink offline assets by path or folder.
+    Relink(parity::RelinkArgs),
     /// Print version, build, target, and FFmpeg information.
     Version,
     /// Check or install the FFmpeg sidecar.
@@ -341,6 +366,14 @@ pub fn execute(cli: Cli) -> Result<String, CliError> {
         Command::ContactSheet(args) => m1::cmd_contact_sheet(args, json_output),
         Command::Export(args) => m1::cmd_export(args, json_output),
         Command::Qc(args) => m1::cmd_qc(args, json_output),
+        Command::Tool(args) => parity::cmd_tool(args, json_output),
+        Command::Recipe(args) => parity::cmd_recipe(args, json_output),
+        Command::Analysis(args) => parity::cmd_analysis(args, json_output),
+        Command::Captions(args) => parity::cmd_captions(args, json_output),
+        Command::Jobs(args) => parity::cmd_jobs(args, json_output),
+        Command::Variants(args) => parity::cmd_variants(args, json_output),
+        Command::Loudness(args) => parity::cmd_loudness(args, json_output),
+        Command::Relink(args) => parity::cmd_relink(args, json_output),
         Command::Version => setup::cmd_version(json_output),
         Command::Setup(args) => setup::cmd_setup(&args, json_output),
     }
