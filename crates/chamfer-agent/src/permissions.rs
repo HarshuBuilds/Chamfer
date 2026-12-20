@@ -397,12 +397,24 @@ pub fn tool_class(tool: &str) -> Option<ToolClass> {
         | "job_status"
         | "analysis_status"
         | "captions_export"
-        | "loudness_get" => ToolClass::Read,
+        | "loudness_get"
+        | "branch_list"
+        | "branch_get"
+        | "branch_diff"
+        | "lock_list"
+        | "keyframe_curve_get"
+        | "scopes_get"
+        | "lut_list"
+        | "plugin_list"
+        | "skill_list"
+        | "visual_search" => ToolClass::Read,
         "op_preview" => ToolClass::Preview,
         "op_apply" | "undo" | "job_cancel" | "recipe_run" | "captions_import"
-        | "analysis_cancel" => ToolClass::Write,
-        "render_start" | "render_variants" => ToolClass::Render,
-        "analysis_start" => ToolClass::Analysis,
+        | "analysis_cancel" | "branch_create" | "branch_apply" | "branch_merge"
+        | "branch_discard" | "lock_acquire" | "lock_renew" | "lock_release" | "keyframe_set"
+        | "lut_register" | "lut_delete" | "skill_export" => ToolClass::Write,
+        "render_start" | "render_variants" | "branch_render" => ToolClass::Render,
+        "analysis_start" | "visual_index" | "subject_track" => ToolClass::Analysis,
         "media_import" | "media_relink" => ToolClass::Media,
         _ => return None,
     };
@@ -419,8 +431,10 @@ pub fn op_tracks(op: &Op) -> Vec<String> {
         | Op::TrimClip { track_id, .. }
         | Op::AddEffect { track_id, .. }
         | Op::RemoveEffect { track_id, .. }
+        | Op::UpdateEffect { track_id, .. }
         | Op::AddKeyframe { track_id, .. }
         | Op::RemoveKeyframe { track_id, .. }
+        | Op::UpdateKeyframe { track_id, .. }
         | Op::AddTransition { track_id, .. }
         | Op::RemoveTransition { track_id, .. }
         | Op::SetTrackEnabled { track_id, .. }
@@ -449,6 +463,7 @@ pub fn is_destructive_op(op: &Op) -> bool {
         | Op::RemoveCaption { .. }
         | Op::RemoveTrack { .. }
         | Op::RemoveTransition { .. } => true,
+        Op::UpdateEffect { .. } | Op::UpdateKeyframe { .. } => false,
         Op::AddClip { overlap, .. } => *overlap != OverlapPolicy::Reject,
         Op::MoveClip { overlap, .. } => *overlap != OverlapPolicy::Reject,
         _ => false,
