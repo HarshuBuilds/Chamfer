@@ -1,6 +1,6 @@
 # MCP setup for agents
 
-Chamfer exposes the same 30 tools over MCP (stdio and streamable HTTP), HTTP,
+Chamfer exposes the same 54 tools over MCP (stdio and streamable HTTP), HTTP,
 WebSocket, and the CLI. All surfaces submit typed operations through one
 command bus with permission checks, atomic batches, read-back receipts, and a
 shared undo history.
@@ -126,7 +126,7 @@ receipts; check `data.verified == true` (or `result.verified`) before treating
 an edit as committed. `render_frame` / `render_contact_sheet` also return
 cached artifact paths inside the bundle.
 
-## Tools (30)
+## Tools (54)
 
 | Group | Tools |
 |---|---|
@@ -137,6 +137,16 @@ cached artifact paths inside the bundle.
 | Analysis | `analysis_start`, `analysis_status`, `analysis_cancel` |
 | Short-form | `captions_export`, `captions_import`, `loudness_get`, `render_start`, `render_variants`, `job_status`, `job_cancel` |
 | Recipes | `recipe_run` |
+| Branches | `branch_create`, `branch_list`, `branch_get`, `branch_apply`, `branch_diff`, `branch_merge`, `branch_discard`, `branch_render` |
+| Locks | `lock_acquire`, `lock_renew`, `lock_release`, `lock_list` |
+| Keyframes and grading | `keyframe_curve_get`, `keyframe_set`, `scopes_get` |
+| LUTs | `lut_list`, `lut_register`, `lut_delete` |
+| Plugins and skills | `plugin_list`, `skill_export`, `skill_list` |
+| Visual search and tracking | `visual_index`, `visual_search`, `subject_track` |
+
+See [branches.md](branches.md), [locks.md](locks.md), [keyframe-curves.md](keyframe-curves.md),
+[color-grading.md](color-grading.md), [plugin-sdk.md](plugin-sdk.md), and
+[visual-search.md](visual-search.md) for the M6 tools.
 
 ## Recommended agent loop
 
@@ -149,9 +159,17 @@ cached artifact paths inside the bundle.
    `op_apply` with the current `base_revision`; a stale revision is rejected
    with structured conflict details.
 4. **Apply an atomic batch** — `op_apply` returns a receipt. Batch ops apply
-   completely or not at all; undo is the same command bus (`undo`).
+   completely or not at all; undo is the same command bus (`undo`). When
+   multiple agents edit concurrently, acquire leases first (`lock_acquire`,
+   `lock_renew`, `lock_release`, `lock_list`); a batch touching a resource
+   leased by another owner is rejected with `locked` (HTTP 409). To explore
+   risky edits off the main line, use `branch_create` / `branch_apply` and let
+   a human or agent `branch_merge` or `branch_discard`; see
+   [locks.md](locks.md) and [branches.md](branches.md).
 5. **Inspect** — `render_frame` at a timeline time or a contact sheet, then
-   `qc_report` when approaching delivery.
+   `qc_report` when approaching delivery. `scopes_get` reports histogram,
+   waveform, and vectorscope data for grading; `keyframe_curve_get` previews
+   keyframe curves.
 6. **Render** — `render_start` queues a durable job; poll `job_status` or
    cancel with `job_cancel`. `render_variants` exports multiple aspect ratios.
 7. **Verify** — confirm receipts are verified and inspect QC findings before
@@ -176,6 +194,7 @@ recipe workflow is in [shortform-workflows.md](shortform-workflows.md) and
 - `forbidden`: mode/scope/track/allowlist rejected the call. Check the actor
   spec and `capabilities`; use an allowlisted folder or a different actor mode.
 - `killed`: the actor was revoked through the admin kill switch.
+- `locked`: another owner holds an active lease on the project, timeline, track, or clip. Wait for expiry, `lock_release` your own lease, or coordinate with the owner (see [locks.md](locks.md)).
 - `no_hardware` / render errors: see [troubleshooting.md](troubleshooting.md).
 - Every tool call, actor, revision, and outcome is recorded in
   `<bundle>/logs/audit.jsonl`.
