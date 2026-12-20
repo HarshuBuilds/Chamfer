@@ -134,6 +134,12 @@ pub struct LifecycleState {
     pub show_new: bool,
     pub show_open: bool,
     pub show_export: bool,
+    pub show_quick: bool,
+    pub quick_rushes: String,
+    pub quick_music: String,
+    pub quick_brief: String,
+    pub quick_output_dir: String,
+    pub quick_scale: String,
 }
 
 impl Default for LifecycleState {
@@ -165,6 +171,12 @@ impl LifecycleState {
             show_new: false,
             show_open: false,
             show_export: false,
+            show_quick: false,
+            quick_rushes: String::new(),
+            quick_music: String::new(),
+            quick_brief: String::new(),
+            quick_output_dir: String::new(),
+            quick_scale: "0.2".to_owned(),
         }
     }
 }
@@ -393,6 +405,7 @@ impl ChamferApp {
         self.add_recent(&path.display().to_string());
         self.lifecycle.show_new = false;
         self.lifecycle.show_open = false;
+        self.lifecycle.show_quick = false;
         self.status = Some(if created {
             format!("Created {}", path.display())
         } else {
@@ -1344,6 +1357,79 @@ impl ChamferApp {
                 false
             }
         }
+    }
+
+    /// Run the one-command quick workflow from the Quick dialog fields and open
+    /// the resulting vertical project bundle (M6-14).
+    pub fn run_quick(&mut self) -> bool {
+        let rushes = self.lifecycle.quick_rushes.trim().to_owned();
+        if rushes.is_empty() {
+            self.last_error = Some("Enter a rushes folder for Quick".to_owned());
+            self.status = Some("Quick failed: rushes folder is empty".to_owned());
+            return false;
+        }
+        let mut options = chamfer_agent::QuickOptions::new(&rushes);
+        let music = self.lifecycle.quick_music.trim();
+        if !music.is_empty() {
+            options.music = Some(PathBuf::from(music));
+        }
+        let brief = self.lifecycle.quick_brief.trim();
+        if !brief.is_empty() {
+            options.brief = Some(brief.to_owned());
+        }
+        let output_dir = self.lifecycle.quick_output_dir.trim();
+        if !output_dir.is_empty() {
+            options.output_dir = Some(PathBuf::from(output_dir));
+        }
+        if let Ok(scale) = self.lifecycle.quick_scale.trim().parse::<f64>() {
+            options.scale = scale;
+        }
+        let actor = self
+            .backend
+            .as_ref()
+            .map(|backend| backend.human.clone())
+            .unwrap_or_else(crate::backend::human_actor);
+        let report = match chamfer_agent::run_quick(&options, &actor) {
+            Ok(report) => report,
+            Err(err) => {
+                self.last_error = Some(format!("{}: {}", err.code, err.message));
+                self.status = Some(format!("Quick failed: {}", err.message));
+                return false;
+            }
+        };
+        let bundle = report["project"]["bundle"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let vertical = report["outputs"]["vertical"]["path"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let variants = report["outputs"]["variants"].as_array().map_or(0, Vec::len);
+        let app_state = self
+            .backend
+            .as_ref()
+            .and_then(|backend| backend.app_state.clone());
+        if let Err(err) = self.open_project(
+            Path::new(&bundle),
+            "",
+            1920,
+            1080,
+            FrameRate::FPS_30,
+            app_state,
+        ) {
+            self.last_error = Some(format!("{}: {}", err.code, err.message));
+            self.status = Some(format!("Quick opened bundle failed: {}", err.message));
+            return false;
+        }
+        self.last_error = None;
+        self.lifecycle.show_quick = false;
+        self.status = Some(format!(
+            "Quick short complete: {} (+{variants} variant(s))",
+            vertical
+        ));
+        self.current_tab = BottomTab::RenderQueue;
+        true
     }
 
     /// Cancel a render job.
