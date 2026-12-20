@@ -249,13 +249,21 @@ fn resolve_layer(
             }
         }
         let parsed = if effect.kind == "lut3d" && !params.contains_key("cube") {
-            match params.get("path").and_then(Value::as_str) {
-                Some(path) => {
-                    let resolved = chamfer_audio::resolve_asset_path(path, base_dir);
-                    let text = std::fs::read_to_string(&resolved)?;
-                    ParsedEffect::Effect(parse_cube(&text)?)
-                }
-                None => parse_effect(&effect.kind, &params)?,
+            if let Some(path) = params.get("path").and_then(Value::as_str) {
+                let resolved = chamfer_audio::resolve_asset_path(path, base_dir);
+                let text = std::fs::read_to_string(&resolved)?;
+                ParsedEffect::Effect(parse_cube(&text)?)
+            } else if let Some(name) = params.get("lut_name").and_then(Value::as_str) {
+                let base = base_dir.ok_or_else(|| {
+                    RenderError::InvalidRequest("lut_name requires a bundle directory".into())
+                })?;
+                let resolved = crate::luts::lut_path(base, name).ok_or_else(|| {
+                    RenderError::InvalidRequest(format!("managed LUT '{name}' not found"))
+                })?;
+                let text = std::fs::read_to_string(&resolved)?;
+                ParsedEffect::Effect(parse_cube(&text)?)
+            } else {
+                parse_effect(&effect.kind, &params)?
             }
         } else {
             parse_effect(&effect.kind, &params)?
