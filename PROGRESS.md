@@ -5,28 +5,30 @@
 
 - **Last updated:** 2026-12-20
 - **Current milestone:** M5
-- **Active task:** M5-06
-- **Overall progress:** 63/78 (80%)
+- **Active task:** M5-08
+- **Overall progress:** 65/78 (83%)
 
 ## Now
 
 ### Current focus
-M5-06 — run the Windows QA matrix (GPU drivers, CPU fallback, VFR, rotation, portrait, odd frame rates) and fix critical bugs.
+M5-08 — cut the alpha release: tag, release notes, known limitations, feedback channel.
 
 ### In progress
-M5-06: automate and record QA matrix runs on Windows and fix any critical failures.
+M5-08: prepare alpha release notes/known limitations/feedback channel, rebuild packaged artifacts, tag/release if remote allows, and record evidence.
 
 ### Blocked
 _none_
 
 ### Next up
-1. M5-07 — Write onboarding docs (install, first project, MCP setup, CLI reference, skills, troubleshooting)
-2. M5-08 — Cut the alpha release: tag, release notes, known limitations, feedback channel
-3. M5-09 — Run the external tester program (10 testers) and triage all reports
-4. M5-10 — Complete the alpha gate review and update the roadmap for M6
-5. M6-01 — Run the first M6 task once M5 gate passes
+1. M5-09 — Run the external tester program (10 testers) and triage all reports
+2. M5-10 — Complete the alpha gate review and update the roadmap for M6
+3. M6-01 — Run the first M6 task once M5 gate passes
+4. M6-02 — Continue M6 task list after gate review
+5. M6-03 — Continue M6 task list after gate review
 
 ### Handoff
+- M5-07 onboarding docs Done: added `docs/getting-started.md` (install → FFmpeg setup → init/import/add-clip V1+A1/caption/render-frame/export/QC; desktop + MCP pointers), `docs/mcp-setup.md` (stdio client JSON config, actor spec/modes, HTTP routes/auth, 30-tool table, agent loop, troubleshooting), `docs/cli-reference.md` (all subcommands/flags, `--renderer`, `--encoder`, setup/version, env vars, PowerShell JSON quoting note), `docs/troubleshooting.md` (install/packaging, FFmpeg, GPU/codec, offline media/relink, QC failures, VFR/rotation, crash recovery, MCP/permissions, bug-report checklist); expanded `docs/skills/README.md` with invocation (`recipe_run`, suggest/edit, `force`) and linked `docs/shortform-workflows.md` tool count 29→30 with `media_relink`; updated `README.md` status/start-here links and `docs/windows-install.md` troubleshooting/QA links. Verified quickstart end to end on 2026-12-20: 1080x1920 30fps 2s clip + linked A1 audio + karaoke caption; `render-frame` PNG; `export --renderer cpu --encoder software` 60 frames 948,868 bytes, QC PASS 0 errors/0 warnings; independent `qc --fail-on-error` PASS; MCP stdio smoke: server `chamfer 0.1.0`, protocol `2024-11-05`, 30 tools incl `media_relink`, 9 prompts, `capabilities` ok, daemon exit 0; relative markdown links checked OK; fmt/clippy/deny PASS (workspace tests PASS at M5-06; docs-only changes since). Fixed quickstart caption example to use `--style-param preset=karaoke` after discovering PowerShell 5.1 strips embedded JSON quotes (documented in CLI reference and troubleshooting).
+- M5-06 Windows QA matrix Done: `apps/chamfer/tests/m5_qa_matrix.rs` drives the real CLI end to end for auto/GPU compositor, explicit `--renderer gpu`, CPU fallback (`--renderer cpu --encoder software`), hardware encoder (`h264_qsv` on this Intel UHD host), VFR normalization, rotation metadata, portrait 1080x1920 9:16 with linked AAC audio, and 24000/1001 / 30000/1001 / 25/1 / 60000/1001 frame rates. Added CLI `--renderer auto|gpu|cpu` to render-frame/contact-sheet/export/qc with `renderer` in JSON output. Found and fixed a critical QC false positive: `frozen_frames` error on 1080x1920 moving content because only the 32x18 thumbnail mean diff was checked; now requires both mean and peak cell diff within threshold, with regression test `qc_frozen_check_detects_small_localized_change`. Also stamped `CHAMFER_GIT_COMMIT` in `package-windows.ps1` and made `chamfer-cli/build.rs` rerun when git HEAD changes. Evidence: `scripts/qa-windows.ps1` PASS (`QA MATRIX PASS`, log `target/qa-windows.txt`) on Windows 11 build 26300 / i7-10510U / Intel UHD driver 31.0.101.2141 / FFmpeg 9.1 gyan dev; `m5_qa_matrix` 1/1 PASS; qc regression 1/1, render tests 4/4 + 8/8 PASS; fmt/clippy/workspace tests/deny PASS. Matrix record: `docs/qa/windows-alpha.md`. Known limitation: NVENC/AMF hardware not present on this host (unavailable fallback path covered by `chamfer-media` unit test).
 - M5-05 Windows packaging Done: sidecar discovery now checks `%LOCALAPPDATA%\Chamfer\ffmpeg(\\bin)` and portable `ffmpeg` beside the exe before PATH; CLI `chamfer version [--json]` (build commit via `build.rs`), `chamfer setup check [--require] [--json]` (paths, versions, hardware encoder probes, hints), `chamfer setup ffmpeg` (download Gyan essentials, `--url/--archive/--from-dir/--use-system/--sha256/--force/--install-dir`, bounded extraction, temp cleanup, `-version` verification). Packaging: `packaging/windows/chamfer.wxs` (per-user MSI, Start-menu shortcut), `scripts/package-windows.ps1` (release build, staging, portable ZIP, optional `-FfmpegDir`, WiX MSI, SHA256SUMS), `scripts/test-package-windows.ps1` (checksum verify, ZIP extract/version, MSI install to isolated folder, `--use-system` local FFmpeg install, clean-PATH setup check + export, uninstall). Evidence: `cargo test -p chamfer-cli --test setup_commands` 3/3 PASS; `scripts/package-windows.ps1` produced `dist/chamfer-0.1.0-windows-x64.zip` (22,095,586 B, SHA256 `2015c1cd036b311cc92d2b475414fb93cfde8ccb1bb4c8d9b6047fd86795cc82`) and `.msi` (18,505,728 B, SHA256 `99169bbd65efb1b91bd1cccf4098747186781f2d1a688f468baac4e8e867165b`); `scripts/test-package-windows.ps1` PASS incl clean-PATH local FFmpeg discovery and installed export (22,450 B) + uninstall; fmt/clippy/workspace tests/deny PASS. Also fixed concurrent export QC-report temp collision (unique per-export/per-report temp sequence) that caused intermittent os error 2 in parallel variant exports (`m4_tools render_variants` 3/3 and `m4_northstar` PASS after fix). Docs: `docs/windows-install.md`. Note: real 100 MB Gyan download attempt was aborted (partial temp cleaned); downloader path verified via curl/URL logic and archive/from-dir/use-system code paths; package validation used local FFmpeg copy.
 - M5-04 offline media / relink Done: `chamfer-agent::relink` missing detection + bounded deterministic folder scan (20k files, depth 16, case-insensitive unique match with exact-case tiebreak); new `media_relink` tool (30 tools total) supports list-missing, explicit `asset_id`+`path` validation, folder batch, `dry_run`, `asset_ids`, and verified receipts; UI media bin shows offline count + folder **Relink all** and validates explicit paths before applying one atomic `OpBatch` (single undo); `media_list` exposes `exists`; renderer caches keyed by asset id + resolved path so relink invalidates stale frames/streams; typed `RenderError::MissingMedia` and export preflight fail before creating temps/output; `Op::RelinkAsset` handles undo persistence. Tests: `cargo test -p chamfer-agent --test m5_relink` 1/1 PASS (offline move + reopen intact, error, bad path rejection, dry-run, batch relink, undo, render, persistence, relink back, explicit), `relink::tests` 2/2 PASS, `cargo test -p chamfer-ui --test m3_core relink` 2/2 PASS, `cargo test -p chamfer-render --test render export_reports_offline` 1/1 PASS; full gates `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check` PASS. Docs: `docs/relink.md`. Tool count tests updated to 30 (`chamfer-agent`, `chamfer-server`, `chamferd`).
 - M5-03 performance pass Done: sequential FFmpeg frame streaming with read-ahead (`FrameStream`/`Mp4FrameStream`, per-clip cursors in `FrameRenderer`), hardware H.264 encoder probing with Auto fallback (`EncoderChoice`, CLI `--encoder auto|hardware|software`), parallel RGBA→NV12 conversion + writer thread in `Mp4Encoder`, compositor opaque-top-layer fast path + occlusion culling, LUT/threshold sRGB conversion, fixed-point `resize_bilinear`. Repeatable release benchmark `apps/chamfer/examples/m5_bench.rs` run via `scripts/bench-m5.ps1`; recorded in `docs/benchmarks/m5.md` (open 100 clips 242.4 ms, cached scrub 18.3 ms, playback 31.3 ms/frame 32.0 fps, export 4.46 s 1.12× realtime `h264_qsv`, peak 931.1 MB — all PASS). Gates: fmt, clippy workspace `-D warnings`, `cargo test --workspace` (all pass), `cargo deny check` (advisories/bans/licenses/sources ok). New tests: media `sequential_frame_stream_matches_per_frame_decode`, `software_encoder_accepts_nv12_converted_frames`, `encoder_choice_resolves_software_and_auto_and_rejects_missing_hardware`; compositor `opaque_top_layer_occludes_lower_layers_and_returns_its_pixels`.
@@ -80,9 +82,9 @@ _none_
 | M2 | Agent MVP | 11/11 | Done | Weeks 10-13 |
 | M3 | Desktop MVP | 11/11 | Done | Weeks 14-21 |
 | M4 | Short-form workflows | 11/11 | Done | Weeks 22-27 |
-| M5 | Alpha hardening | 5/10 | In progress | Weeks 28-33 |
+| M5 | Alpha hardening | 7/10 | In progress | Weeks 28-33 |
 | M6 | Depth | 0/10 | Not started | Ongoing |
-| **Total** | | 63/78 (80%) | | |
+| **Total** | | 65/78 (83%) | | |
 <!-- progress:summary:end -->
 
 ## Task board
@@ -193,9 +195,9 @@ Tasks are worked in order unless a task is blocked. At most one task may be `In 
 | M5-03 | Performance pass: scrub < 100 ms, smooth 1080p30 two-track playback, export ≥ 1× realtime with hardware encoder, open 100 clips < 2 s, memory < 2 GB | Benchmarks are recorded and green | Done | 2026-12-20 | `scripts/bench-m5.ps1` all rows PASS (`docs/benchmarks/m5.md`): open 242.4 ms, scrub 18.3 ms, playback 31.3 ms/frame 32.0 fps, export 4.46 s 1.12× realtime `h264_qsv`, peak 931.1 MB; fmt/clippy/`cargo test --workspace`/`cargo deny check` PASS |
 | M5-04 | Harden missing/offline media handling and relink UX | Moving files offline and back relinks without project corruption | Done | 2026-12-20 | `media_relink` tool + folder scan + UI batch relink; `m5_relink` 1/1, `relink::tests` 2/2, UI relink 2/2, render offline export 1/1 PASS; fmt/clippy/`cargo test --workspace`/deny PASS; `docs/relink.md` |
 | M5-05 | Build Windows packaging: portable ZIP + MSI, FFmpeg setup check/downloader, version info | A clean Windows machine installs and exports | Done | 2026-12-20 | `package-windows.ps1` ZIP 22.1 MB + MSI 18.5 MB + SHA256SUMS (hashes in handoff); `test-package-windows.ps1` PASS (ZIP+MSI install, clean-PATH local FFmpeg discovery, installed export 22,450 B, uninstall); `setup_commands` 3/3 PASS; fmt/clippy/workspace tests/deny PASS; `docs/windows-install.md` |
-| M5-06 | Run Windows QA matrix (GPU drivers, CPU fallback, VFR, rotation, portrait, odd frame rates) and fix critical bugs | Matrix results are recorded with no open critical issues | In Progress | - | - |
-| M5-07 | Write onboarding docs (install, first project, MCP setup for agents, CLI reference, skills, troubleshooting) | A new user follows the docs to a first export without help | Todo | - | - |
-| M5-08 | Cut the alpha release: tag, release notes, known limitations, feedback channel | Release artifacts and notes are published on GitHub | Todo | - | - |
+| M5-06 | Run Windows QA matrix (GPU drivers, CPU fallback, VFR, rotation, portrait, odd frame rates) and fix critical bugs | Matrix results are recorded with no open critical issues | Done | 2026-12-20 | `scripts/qa-windows.ps1` PASS (`QA MATRIX PASS`; `m5_qa_matrix` 1/1); GPU wgpu + h264_qsv + CPU/libx264 fallback + VFR + rotate=90 + 1080x1920 portrait + 24000/1001/30000/1001/25/60000/1001 all PASS; QC frozen false positive fixed + regression 1/1; fmt/clippy/workspace tests/deny PASS; `docs/qa/windows-alpha.md` |
+| M5-07 | Write onboarding docs (install, first project, MCP setup for agents, CLI reference, skills, troubleshooting) | A new user follows the docs to a first export without help | Done | 2026-12-20 | Docs added: `docs/getting-started.md`, `docs/mcp-setup.md`, `docs/cli-reference.md`, `docs/troubleshooting.md`, expanded `docs/skills/README.md`; quickstart verified → 60-frame 1080x1920 export 948,868 B QC PASS 0 errors/0 warnings; MCP stdio smoke 30 tools/9 prompts PASS; links OK; fmt/clippy/deny PASS |
+| M5-08 | Cut the alpha release: tag, release notes, known limitations, feedback channel | Release artifacts and notes are published on GitHub | In Progress | - | - |
 | M5-09 | Run the external tester program (10 testers) and triage all reports | 10 testers finish real videos and blockers are fixed | Todo | - | - |
 | M5-10 | Complete the alpha gate review and update the roadmap for M6 | Gate checklist is signed off in a session log entry | Todo | - | - |
 
@@ -258,3 +260,5 @@ Append one row per work session. Do not edit or delete older rows.
 | 2026-12-20 | M5 agent | M5-03 Done: streaming decode, hardware encoder Auto/QSV + NV12 pipeline, compositor fast paths, fixed-point downscale; release benchmark all green (`docs/benchmarks/m5.md`); fmt/clippy/workspace tests/deny PASS | - | M5-04 |
 | 2026-12-20 | M5 agent | M5-04 Done: offline media detection + folder/asset relink tool (`media_relink`), validated UI relink batch, path-keyed renderer caches, typed offline media errors, end-to-end tests; fmt/clippy/workspace tests/deny PASS; `docs/relink.md` | - | M5-05 |
 | 2026-12-20 | M5 agent | M5-05 Done: Windows portable ZIP + per-user WiX MSI, SHA256SUMS, FFmpeg setup check/downloader, version info; package validation PASS with clean-PATH local FFmpeg export; fixed concurrent export report temp race; fmt/clippy/workspace tests/deny PASS; `docs/windows-install.md` | - | M5-06 |
+| 2026-12-20 | M5 agent | M5-06 Done: Windows QA matrix PASS (GPU/QSV, CPU fallback, VFR, rotation, 1080x1920 portrait, odd frame rates); added `--renderer` fallback flag; fixed frozen-frame QC false positive and commit stamping; fmt/clippy/workspace tests/deny PASS; `docs/qa/windows-alpha.md` | - | M5-07 |
+| 2026-12-20 | M5 agent | M5-07 Done: onboarding docs (getting started, MCP setup, CLI reference, skills, troubleshooting) + README links; quickstart first export + MCP smoke verified; fmt/clippy/deny PASS | - | M5-08 |
