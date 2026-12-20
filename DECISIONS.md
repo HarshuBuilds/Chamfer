@@ -31,6 +31,7 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 | [018](#adr-018--declarative-plugin-manifests-and-shareable-skill-packages) | Declarative plugin manifests and shareable skill packages | Accepted | 2026-12-20 |
 | [019](#adr-019--edl-fcpxml-and-fcp7-xml-interchange-with-boundary-conversion) | EDL, FCPXML, and FCP7 XML interchange with boundary conversion | Accepted | 2026-12-20 |
 | [020](#adr-020--keep-egui-desktop-frontend-and-defer-alternate-frontends) | Keep egui desktop frontend and defer alternate frontends | Accepted | 2026-12-20 |
+| [021](#adr-021--export-manifests-with-sha-256-integrity-and-chamfer-verify) | Export manifests with SHA-256 integrity and `chamfer verify` | Accepted | 2026-12-21 |
 
 ---
 
@@ -271,6 +272,18 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 **Decision.** Keep the `egui`/`eframe` desktop client as the v1 frontend and do not add Tauri/React or a browser UI now. Prototype notes and the evaluation are recorded in `docs/alternate-frontend.md`. Any future web/Tauri client must consume the existing `chamferd` HTTP/WS/MCP surface as a pure client (ADR-015) without engine forks; interactive frame streaming would need its own design before a browser client is scheduled.
 
 **Consequences.** No new JavaScript toolchain or WebView runtime dependency enters the workspace. The engine/API surface remains the canonical integration point, so a future frontend can be added without touching the model, op bus, or evaluator. Desktop-specific UX (native dialogs, embedded wgpu preview) stays in the egui shell.
+
+---
+
+## ADR-021 — Export manifests with SHA-256 integrity and `chamfer verify`
+
+**Status:** Accepted · 2026-12-21
+
+**Context.** Exports are shareable files, but nothing recorded which project revision, timeline, settings, or QC produced them, so a drifted timeline or a modified output could not be detected after the fact (M6-15).
+
+**Decision.** Every successful `export_mp4` writes `export_manifest.json` next to the output (schema `chamfer.export_manifest`, `schema_version: 1`). The manifest records the source bundle `revision`, a SHA-256 of the canonical serialized rendered sequence (`timeline.hash`), one descriptor SHA-256 per asset referenced by the sequence, export settings (CRF, range, chunking, loudness, encoder, renderer, QC flags), output metadata including size and SHA-256, and the QC summary. `chamfer verify <bundle> [--export FILE] [--manifest FILE] [--json]` recomputes these values from the current bundle and files; it exits 1 when output hash/size, timeline hash, or asset hashes differ, warns when only the revision advanced or QC reported errors, and reports every check. SHA-256 is computed in-process with the RustCrypto `sha2` crate (MIT/Apache-2.0); manifests hold no wall-clock timestamps so they are deterministic.
+
+**Consequences.** Outputs can be verified offline against a bundle without rendering, and tampering or timeline drift is caught. A manifest describes one output per folder (last export wins), matching the `qc_report.json` convention; multi-variant folders keep the manifest of the most recent variant. Content-keyed segment caching (M6-16) will reuse the same hashing primitives.
 
 ---
 
