@@ -325,7 +325,7 @@ fn effects_analytic_behaviour() {
 
 #[test]
 fn effect_catalog_schemas_and_parsing() {
-    assert_eq!(EFFECT_KINDS.len(), 9);
+    assert_eq!(EFFECT_KINDS.len(), 13);
     for kind in EFFECT_KINDS {
         let schema = param_schema(kind).unwrap_or_else(|| panic!("schema for {kind}"));
         assert!(schema.get("properties").is_some(), "schema properties");
