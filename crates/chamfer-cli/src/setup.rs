@@ -22,6 +22,10 @@ pub enum SetupCommand {
     Check(SetupCheckArgs),
     /// Download (or copy) FFmpeg/ffprobe into the Chamfer local install folder.
     Ffmpeg(SetupFfmpegArgs),
+    /// Write or print an MCP client config that launches chamferd over stdio.
+    Mcp(crate::onboarding::SetupMcpArgs),
+    /// Find, install, or download a whisper.cpp model for transcript analysis.
+    Whisper(crate::onboarding::SetupWhisperArgs),
 }
 
 #[derive(Debug, Args)]
@@ -99,6 +103,10 @@ pub fn cmd_setup(args: &SetupArgs, json_output: bool) -> Result<String, CliError
     match &args.command {
         SetupCommand::Check(check) => cmd_setup_check(check, json_output),
         SetupCommand::Ffmpeg(ffmpeg) => cmd_setup_ffmpeg(ffmpeg, json_output),
+        SetupCommand::Mcp(mcp) => crate::onboarding::cmd_setup_mcp(mcp, json_output),
+        SetupCommand::Whisper(whisper) => {
+            crate::onboarding::cmd_setup_whisper(whisper, json_output)
+        }
     }
 }
 
@@ -461,7 +469,7 @@ fn find_binaries(root: &Path) -> Result<(PathBuf, PathBuf), CliError> {
     }
 }
 
-fn download_file(url: &str, destination: &Path) -> Result<(), CliError> {
+pub(crate) fn download_file(url: &str, destination: &Path) -> Result<(), CliError> {
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent)?;
     }
