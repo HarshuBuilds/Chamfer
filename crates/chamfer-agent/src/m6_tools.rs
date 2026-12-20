@@ -606,6 +606,7 @@ fn tool_branch_render(
         qc_report_path: None,
         qc_config: chamfer_render::QcConfig::default(),
         encoder: Default::default(),
+        revision: branch.revision,
     };
     let job_id = job.id.clone();
     let session_clone = session.clone();
