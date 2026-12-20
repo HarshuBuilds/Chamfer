@@ -109,6 +109,48 @@ chamfer variants Demo.chamfer --output-dir variants --presets 9:16,1:1 --wait --
 - Tool schemas are the same descriptors MCP exposes via `tools/list`; see
   [mcp-setup.md](mcp-setup.md) and [shortform-workflows.md](shortform-workflows.md).
 
+### One-command short: `chamfer quick`
+
+`quick` takes a folder of rushes plus an optional music track and brief and runs
+the whole short-form pipeline in one command: import, analysis, the `shortform`
+recipe, caption export, loudness, the vertical render, aspect-ratio variants,
+and QC. It writes `quick_report.json` next to the outputs; `--json` prints the
+same report. `--plan` is deterministic and read-only (no files, no FFmpeg).
+
+```powershell
+# Inspect the plan without touching disk
+chamfer quick C:\footage\rushes --name "My Short" --plan
+
+# Run it and print the report
+chamfer quick C:\footage\rushes --name "My Short" --music C:\audio\bed.wav --json
+```
+
+| Flag | Default | Effect |
+|---|---|---|
+| `<RUSHES>` | (required) | Folder scanned recursively for video, audio, and `brief.txt`. |
+| `--output-dir DIR` | `<rushes>/quick-output` | Output folder (bundle, renders, captions, reports). |
+| `--music FILE` | first audio in rushes | Music bed; skipped when the rushes have no audio. |
+| `--brief TEXT` / `--brief-file FILE` | `rushes/brief.txt` | Brief text used as the deterministic transcript when no whisper model is configured. |
+| `--bundle PATH` | `<output-dir>/<slug>.chamfer` | Project bundle; an existing bundle is opened and extended. |
+| `--name NAME` | `Quick Short` | Project name and file stem (slugified). |
+| `--fps N` | `30` | Project frame rate. |
+| `--duration TIME` | main rush (60s cap) | Cut length (`15s`, `1500ms`, `HH:MM:SS:FF`, or ticks). |
+| `--scale N` | `1.0` | Output scale relative to 1080x1920. |
+| `--crf N` | `28` | H.264 constant rate factor (0-51). |
+| `--presets LIST` | `16:9,1:1,4:5` | Comma-separated aspect-ratio variants. |
+| `--style NAME` | `karaoke` | Caption style preset. |
+| `--focus-x N` / `--focus-y N` | `0.5` / `0.5` | Cover-reframe focus. |
+| `--duck-db N` | `-12` | Music sidechain ducking depth. |
+| `--target-lufs N` / `--true-peak-db N` | `-14` / `-1` | Loudness normalization targets. |
+| `--plan` | off | Print the deterministic plan only. |
+| `--actor NAME` / `--mode MODE` | `cli` / `autopilot` | Actor recorded in audit and undo history. |
+
+Outputs: `<slug>-vertical.mp4`, `<slug>-vertical-<label>.mp4` per preset,
+`<slug>-vertical.srt` / `.vtt`, `qc_report.json`, `quick_report.json`, and the
+`<slug>.chamfer` bundle. The desktop app exposes the same workflow through the
+always-visible **Quick** button. Details:
+[shortform-workflows.md](shortform-workflows.md#one-command-chamfer-quick-m6-14).
+
 ## Version and FFmpeg setup
 
 | Command | What it does |
