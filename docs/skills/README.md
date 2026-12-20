@@ -51,7 +51,7 @@ Built-in recipes can be exported and listed as portable skill packages
 recipe names) through the `skill_export` and `skill_list` tools. Packages live
 under `<bundle>/skills` and can be zipped or shared as folders. Effect plugins
 are declarative manifests loaded from `<bundle>/plugins` and `./plugins`; see
-[plugin-sdk.md](plugin-sdk.md) for the manifest schema and the `plugin_list`
+[plugin-sdk.md](../plugin-sdk.md) for the manifest schema and the `plugin_list`
 tool.
 
 Shared conventions:
