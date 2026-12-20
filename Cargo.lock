@@ -849,6 +849,7 @@ dependencies = [
  "chamfer-agent",
  "chamfer-audio",
  "chamfer-compositor",
+ "chamfer-index",
  "chamfer-media",
  "chamfer-model",
  "chamfer-ops",
