@@ -126,7 +126,7 @@ Every edit is an undoable batch: `chamfer undo MyFirst.chamfer` and
 # One PNG preview frame through the same evaluator used by export
 chamfer render-frame MyFirst.chamfer --time 1s --output preview.png
 
-# Export H.264/AAC MP4 (runs QC and writes qc_report.json next to the output)
+# Export H.264/AAC MP4 (runs QC and writes qc_report.json + export_manifest.json next to the output)
 chamfer export MyFirst.chamfer --output MyFirst.mp4
 ```
 
@@ -135,7 +135,13 @@ result independently if you want:
 
 ```powershell
 chamfer qc MyFirst.chamfer --export MyFirst.mp4 --fail-on-error
+chamfer verify MyFirst.chamfer --export MyFirst.mp4
 ```
+
+`verify` checks the output's size and SHA-256, the timeline and asset hashes,
+and the recorded QC against `export_manifest.json` without re-rendering; it
+exits 1 if the MP4 was modified or the timeline changed after the export
+(ADR-021).
 
 If FFmpeg or the GPU driver gives you trouble, the explicit fallbacks are:
 
