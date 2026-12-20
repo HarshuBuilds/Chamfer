@@ -34,7 +34,7 @@ pub struct ActorArgs {
 }
 
 impl ActorArgs {
-    fn resolve(&self) -> Result<ActorConfig, CliError> {
+    pub(crate) fn resolve(&self) -> Result<ActorConfig, CliError> {
         let name = self.actor.trim();
         if name.is_empty() {
             return Err(CliError::Usage("--actor must not be empty".into()));
