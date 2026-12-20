@@ -151,13 +151,34 @@ Outputs: `<slug>-vertical.mp4`, `<slug>-vertical-<label>.mp4` per preset,
 always-visible **Quick** button. Details:
 [shortform-workflows.md](shortform-workflows.md#one-command-chamfer-quick-m6-14).
 
-## Version and FFmpeg setup
+## Version, onboarding, and diagnostics
 
 | Command | What it does |
 |---|---|
 | `version [--json]` | Print name, version, build commit, model schema version, target, profile, license, and FFmpeg detection/version. |
 | `setup check [--json] [--require]` | Check FFmpeg/ffprobe paths and versions, local install dir, hardware encoder probes, selected auto encoder, and hints. `--require` exits non-zero when FFmpeg is missing. |
 | `setup ffmpeg [--install-dir DIR] [--url URL] [--archive FILE] [--from-dir DIR] [--use-system] [--sha256 HEX] [--force] [--json]` | Install FFmpeg/ffprobe into `%LOCALAPPDATA%\Chamfer\ffmpeg` (or `--install-dir`) by download, archive extraction, local folder copy, or copying the system install. |
+| `setup mcp --client claude\|cursor\|vscode [--print] [--config-file FILE] [--project PATH] [--server PATH] [--name NAME] [--width N] [--height N] [--fps N] [--actor NAME] [--mode MODE] [--token TOKEN] [--allowlist DIR ...] [--json]` | Print (`--print`) or merge into the client's standard config a ready-to-run MCP stdio server entry for `chamferd`. Other existing servers and settings are preserved; invalid existing JSON is never overwritten. See [mcp-setup.md](mcp-setup.md#one-command-client-setup-chamfer-setup-mcp). |
+| `setup whisper [--model NAME] [--dir DIR] [--model-path FILE] [--from-file FILE] [--download] [--url URL] [--force] [--require] [--json]` | Find an installed whisper.cpp ggml model (`--model-path`, `CHAMFER_WHISPER_MODEL`, or `%LOCALAPPDATA%\Chamfer\whisper\ggml-<model>.bin`), install a local model with `--from-file`, or download with `--download` (default model `base.en`). When missing, prints concrete setup and `CHAMFER_WHISPER_MODEL` hints; `--require` exits non-zero when missing. |
+| `doctor [--json]` | Health report with pass/warn/fail checks for `ffmpeg` (required), `whisper`, `mcp_daemon`, and `environment` overrides, plus hints. Exits 0 when required checks pass (warnings allowed) and 1 with the report on stdout when FFmpeg is missing. |
+
+### Onboarding examples
+
+```powershell
+# MCP client config: print, then write
+chamfer setup mcp --client claude --print
+chamfer setup mcp --client vscode --project C:\work\MyVideo.chamfer
+
+# Whisper model: find, copy, or download, then activate
+chamfer setup whisper
+chamfer setup whisper --from-file C:\models\ggml-base.en.bin
+chamfer setup whisper --download
+$env:CHAMFER_WHISPER_MODEL = "$env:LOCALAPPDATA\Chamfer\whisper\ggml-base.en.bin"
+
+# Environment health (exit code 0 = healthy/degraded, 1 = unhealthy)
+chamfer doctor
+chamfer --json doctor
+```
 
 FFmpeg lookup order and install details:
 [windows-install.md](windows-install.md#ffmpeg-setup-check-and-downloader).
@@ -169,6 +190,8 @@ FFmpeg lookup order and install details:
 | `CHAMFER_FFMPEG` | Explicit `ffmpeg` executable path (highest priority) |
 | `CHAMFER_FFPROBE` | Explicit `ffprobe` executable path |
 | `CHAMFER_FFMPEG_DIR` | Directory containing `ffmpeg` and `ffprobe` |
+| `CHAMFER_WHISPER_MODEL` | Explicit whisper.cpp ggml model file used for transcript analysis |
+| `CHAMFER_WHISPER_BIN` | Explicit whisper.cpp CLI binary (`whisper-cli`) |
 | `CHAMFER_GIT_COMMIT` | Build-time override for the commit stamped into `version` (used by packaging) |
 
 ## End-to-end example
