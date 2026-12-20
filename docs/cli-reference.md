@@ -1,0 +1,109 @@
+# CLI reference
+
+`chamfer` is the headless command-line client for Chamfer. Every command
+edits the project through the same typed op bus as the UI and MCP, except
+read-only inspection commands and export/QC. Global flag:
+
+| Flag | Meaning |
+|---|---|
+| `--json` | Emit compact JSON instead of human-readable output (works before or after the subcommand) |
+| `-h`, `--help` | Print help |
+| `-V`, `--version` | Print the CLI version (same build/version metadata as `chamfer version`) |
+
+Run `chamfer <command> --help` for the authoritative flag list. Time arguments
+accept exact tick integers, `1.5s`, `1500ms`, or `HH:MM:SS:FF` (frames are
+resolved against the sequence frame rate).
+
+**PowerShell JSON quoting:** Windows PowerShell 5.1 strips embedded double
+quotes from native command arguments, so `--style '{"preset":"karaoke"}'`
+arrives as invalid JSON. Prefer repeated `--param key=value` / `--style-param
+key=value` flags (values are parsed as JSON when valid, otherwise as strings),
+or escape embedded quotes (`'{\"preset\":\"karaoke\"}'`). In JSON mode with
+`--json`, read complex values with a JSON-aware client or use the MCP/HTTP
+API.
+
+## Project and timeline editing
+
+| Command | What it does |
+|---|---|
+| `init <BUNDLE> [--name NAME] [--fps FPS] [--width W] [--height H]` | Create a `.chamfer` bundle (defaults: 1920x1080, 30 fps). `--fps` accepts rationals like `30000/1001` or decimals like `29.97`. |
+| `import <BUNDLE> <FILE> [--name NAME] [--kind video\|audio\|image\|unknown] [--duration D]` | Register a media file by reference; prints the asset id. |
+| `probe <BUNDLE> <TARGET>` | Inspect a registered asset (id/name/path) or raw file metadata. |
+| `add-clip <BUNDLE> --track <TRACK> --asset <ASSET> --start <TIME> --duration <DURATION> [--name NAME] [--source-start T] [--clip-id ID] [--overlap reject\|override\|push\|split_and_insert\|fit]` | Add a clip on a track (`V1`, `A1`, ...). Default overlap policy is `reject`. |
+| `split <BUNDLE> --clip <CLIP> --at <TIME> [--right-id ID]` | Split a clip at an absolute timeline time. |
+| `trim <BUNDLE> --clip <CLIP> [--start T] [--duration D \| --end T] [--source-start T]` | Trim timeline range or slip the source in-point; `--duration` and `--end` are mutually exclusive. |
+| `effect-add <BUNDLE> --clip <CLIP> --kind <KIND> [--effect-id ID] [--params JSON] [--param key=value]...` | Add a video or audio effect (e.g. `opacity`, `transform`, `blur`, `audio.gain`, `audio.fades`). |
+| `transition-add <BUNDLE> --track <TRACK> --kind <KIND> --at <TIME> --duration D [--transition-id ID] [--params JSON] [--param k=v]...` | Add `crossfade`, `dip_to_black`, `dip_to_white`, `wipe`, `slide`, or `zoom` at a cut. |
+| `caption-add <BUNDLE> --text <TEXT> --start <TIME> --end <TIME> [--caption-id ID] [--style JSON] [--style-param k=v]...` | Add a styled caption (e.g. `--style-param preset=karaoke`; see the PowerShell quoting note above for `--style` JSON). |
+| `keyframe-add <BUNDLE> --clip <CLIP> --property <PROP> --time <TIME> --value <VALUE> [--interpolation linear\|hold\|ease\|bezier] [--bezier x1,y1,x2,y2] [--keyframe-id ID]` | Keyframe a clip property or effect param (`opacity`, `transform.translate_x`, `effect.<id>.<param>`, ...). |
+| `track-audio <BUNDLE> --track <TRACK> [--mute \| --unmute] [--solo \| --unsolo]` | Set mute/solo on an audio track. |
+| `inspect <BUNDLE>` | Show timeline summary, tracks, clips, and history revision. |
+| `undo <BUNDLE>` | Undo the latest committed batch. |
+| `redo <BUNDLE>` | Redo the latest undone batch. |
+| `export-otio <BUNDLE> [-o FILE]` | Export the primary sequence as OpenTimelineIO JSON (stdout when `-o` omitted). |
+
+## Preview, export, and QC
+
+| Command | What it does |
+|---|---|
+| `render-frame <BUNDLE> --time <TIME> -o <OUTPUT> [--renderer auto\|gpu\|cpu]` | Render one PNG through the shared evaluator. |
+| `contact-sheet <BUNDLE> -o <OUTPUT> [--times T1,T2,...] [--count N] [--columns N] [--cell-width W] [--cell-height H] [--renderer ...]` | Render a grid of preview frames to PNG. |
+| `export <BUNDLE> -o <OUTPUT> [--start T] [--end T] [--crf N] [--chunk-frames N] [--keep-audio] [--encoder auto\|hardware\|software] [--renderer auto\|gpu\|cpu]` | Export H.264/AAC MP4 atomically, with QC (`qc_report.json` next to output). Default CRF is 20. |
+| `qc <BUNDLE> [--export FILE] [--report FILE] [--no-frames] [--no-audio] [--target-lufs N] [--true-peak-db N] [--max-frames N] [--fail-on-error] [--renderer ...]` | Run the QC engine and write a report; `--export` verifies the encoded MP4 (stream, duration, A/V drift). |
+
+- `--encoder auto` uses a probed hardware H.264 encoder (QSV/NVENC/AMF) when
+  usable and falls back to `libx264`; `hardware` requires one; `software`
+  forces `libx264`.
+- `--renderer auto` uses the wgpu GPU compositor with CPU fallback; `gpu`
+  requires wgpu initialization; `cpu` forces the deterministic CPU reference
+  compositor.
+- `--chunk-frames` encodes in chunks and concatenates; a failed or cancelled
+  export never replaces an existing output (see [recovery.md](recovery.md)).
+- QC threshold and finding details: [qc.md](qc.md).
+
+## Version and FFmpeg setup
+
+| Command | What it does |
+|---|---|
+| `version [--json]` | Print name, version, build commit, model schema version, target, profile, license, and FFmpeg detection/version. |
+| `setup check [--json] [--require]` | Check FFmpeg/ffprobe paths and versions, local install dir, hardware encoder probes, selected auto encoder, and hints. `--require` exits non-zero when FFmpeg is missing. |
+| `setup ffmpeg [--install-dir DIR] [--url URL] [--archive FILE] [--from-dir DIR] [--use-system] [--sha256 HEX] [--force] [--json]` | Install FFmpeg/ffprobe into `%LOCALAPPDATA%\Chamfer\ffmpeg` (or `--install-dir`) by download, archive extraction, local folder copy, or copying the system install. |
+
+FFmpeg lookup order and install details:
+[windows-install.md](windows-install.md#ffmpeg-setup-check-and-downloader).
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `CHAMFER_FFMPEG` | Explicit `ffmpeg` executable path (highest priority) |
+| `CHAMFER_FFPROBE` | Explicit `ffprobe` executable path |
+| `CHAMFER_FFMPEG_DIR` | Directory containing `ffmpeg` and `ffprobe` |
+| `CHAMFER_GIT_COMMIT` | Build-time override for the commit stamped into `version` (used by packaging) |
+
+## End-to-end example
+
+```powershell
+chamfer init Demo.chamfer --name "Demo" --fps 30 --width 1080 --height 1920
+chamfer import Demo.chamfer C:\media\clip.mp4 --kind video
+chamfer add-clip Demo.chamfer --track V1 --asset asset-1 --start 0s --duration 5s --clip-id c1
+chamfer add-clip Demo.chamfer --track A1 --asset asset-1 --start 0s --duration 5s --clip-id a1
+chamfer caption-add Demo.chamfer --text "Hello" --start 0.5s --end 3s
+chamfer render-frame Demo.chamfer --time 1s -o preview.png
+chamfer export Demo.chamfer -o Demo.mp4
+chamfer qc Demo.chamfer --export Demo.mp4 --fail-on-error
+```
+
+Use the same machine-readable surface with `--json`:
+
+```powershell
+chamfer --json inspect Demo.chamfer
+chamfer --json export Demo.chamfer -o Demo.mp4 --encoder software --renderer cpu
+```
+
+## Related docs
+
+- [getting-started.md](getting-started.md) — first project to first export
+- [mcp-setup.md](mcp-setup.md) — agent/MCP setup and tool list
+- [skills/README.md](skills/README.md) — built-in recipes
+- [troubleshooting.md](troubleshooting.md) — fixes for common failures

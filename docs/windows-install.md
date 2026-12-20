@@ -100,6 +100,14 @@ Outputs in `dist/`:
 Useful flags: `-SkipBuild`, `-SkipZip`, `-SkipMsi`, `-Version <semver>`,
 `-OutDir <dir>`, `-KeepStage`.
 
+## Troubleshooting and QA
+
+- Getting started (first project to first export): [getting-started.md](getting-started.md)
+- CLI reference: [cli-reference.md](cli-reference.md)
+- Common failures and diagnostics: [troubleshooting.md](troubleshooting.md)
+- Recorded Windows QA matrix (GPU/QSV, CPU fallback, VFR, rotation, portrait,
+  odd frame rates): [qa/windows-alpha.md](qa/windows-alpha.md)
+
 ## Clean Windows acceptance test
 
 On a clean Windows machine (or a fresh user profile with no FFmpeg on PATH):
