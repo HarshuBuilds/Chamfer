@@ -36,6 +36,42 @@ The reproducible end-to-end run is
 [`scripts/demo-m4.ps1`](../scripts/demo-m4.ps1); its captured output is in
 [docs/demos/m4-gate.md](demos/m4-gate.md).
 
+## One command: `chamfer quick` (M6-14)
+
+`chamfer quick <rushes>` performs the quick path above in one call. It scans
+the rushes folder (recursively, skipping hidden names and its own output
+folder), picks `take-01*` as the main rush when present (otherwise the first
+video), uses the first audio file as music when `--music` is omitted, and reads
+`rushes/brief.txt` when neither `--brief` nor `--brief-file` is passed.
+
+It then creates or opens the vertical bundle, imports media, analyzes
+transcript/scenes/beats/silence, runs the `shortform` recipe with the requested
+scale, CRF, caption style, focus, ducking, and loudness targets, exports SRT and
+WebVTT captions, measures loudness, waits for the vertical render and every
+variant, runs deep QC on the vertical export, and writes
+`<output-dir>/quick_report.json`. A non-zero QC error count fails the command.
+
+```powershell
+chamfer quick C:\footage\rushes --name "My Short"
+chamfer quick C:\footage\rushes --name "My Short" --plan   # read-only plan
+```
+
+Defaults: name `Quick Short`, 30 fps, scale `1.0`, CRF 28, presets
+`16:9,1:1,4:5`, style `karaoke`, focus `0.5/0.5`, ducking `-12 dB`, target
+`-14 LUFS` / `-1 dBTP`. Outputs land in `<rushes>/quick-output` unless
+`--output-dir` is passed:
+
+- `<slug>.chamfer` project bundle
+- `<slug>-vertical.mp4` plus one `<slug>-vertical-<label>.mp4` per preset
+- `<slug>-vertical.srt` and `<slug>-vertical.vtt`
+- `qc_report.json` (QC on the vertical export)
+- `quick_report.json` (inputs, settings, steps, outputs, loudness, warnings)
+
+The same workflow runs from the desktop app's always-visible **Quick** button;
+the dialog accepts the rushes folder, optional music/brief/output folder, and a
+scale, then opens the finished project. `chamfer quick --plan` and the engine's
+`plan_quick` share the same deterministic resolver.
+
 ## Analysis jobs and search
 
 - `chamfer-index` stores analyses in SQLite (`analyses`), durable jobs in
