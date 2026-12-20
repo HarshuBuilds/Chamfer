@@ -174,6 +174,7 @@ and the short-form guide [shortform-workflows.md](shortform-workflows.md).
 - **Quality control and `qc_report.json`:** [qc.md](qc.md)
 - **Offline media / relink:** [relink.md](relink.md)
 - **Crash recovery and atomic export:** [recovery.md](recovery.md)
+- **Depth (M6):** [branches](branches.md) · [locks](locks.md) · [keyframe curves](keyframe-curves.md) · [color grading](color-grading.md) · [audio DSP](audio-dsp.md) · [interchange](interchange.md) · [plugin SDK](plugin-sdk.md) · [visual search](visual-search.md) · [platforms](platforms.md) · [alternate frontend](alternate-frontend.md)
 - **Windows packaging / FFmpeg setup:** [windows-install.md](windows-install.md)
 - **Troubleshooting:** [troubleshooting.md](troubleshooting.md)
 - **Windows QA matrix (alpha):** [qa/windows-alpha.md](qa/windows-alpha.md)
