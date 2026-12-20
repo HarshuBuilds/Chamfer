@@ -43,6 +43,8 @@ pub struct ExportSettings {
     pub qc_config: QcConfig,
     /// Hardware/software H.264 encoder preference.
     pub encoder: EncoderChoice,
+    /// Source bundle revision recorded in `export_manifest.json` (M6-15).
+    pub revision: u64,
 }
 
 impl ExportSettings {
@@ -61,6 +63,7 @@ impl ExportSettings {
             qc_report_path: None,
             qc_config: QcConfig::default(),
             encoder: EncoderChoice::Auto,
+            revision: 0,
         }
     }
 }
@@ -124,6 +127,8 @@ pub struct ExportResult {
     pub qc: QcReport,
     /// Path where the QC report JSON was written.
     pub qc_report_path: PathBuf,
+    /// Path where `export_manifest.json` was written (M6-15).
+    pub manifest_path: PathBuf,
 }
 
 fn sibling_hidden(output: &Path, suffix: &str) -> PathBuf {
@@ -302,6 +307,7 @@ where
             .collect(),
         _ => Vec::new(),
     };
+    let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
 
     let result = (|| -> Result<ExportResult, RenderError> {
         // 1. Offline audio mix to float WAV.
@@ -599,6 +605,19 @@ where
             loudness_gain_db,
             qc,
             qc_report_path,
+            manifest_path: PathBuf::new(),
+        };
+        let manifest_path = crate::manifest::write_export_manifest(
+            &output_path,
+            project,
+            sequence,
+            settings,
+            &result,
+            renderer_name,
+        )?;
+        let result = ExportResult {
+            manifest_path,
+            ..result
         };
         on_progress(&ExportProgress {
             stage: ExportStage::Done,
