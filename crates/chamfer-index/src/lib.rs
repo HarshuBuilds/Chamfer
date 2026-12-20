@@ -8,7 +8,11 @@
 
 pub mod captions;
 pub mod detect;
+pub mod embed;
+pub mod tracking;
 pub mod whisper;
+
+pub use embed::{EmbeddingHit, EmbeddingRecord};
 
 use chamfer_time::{Tick, TICKS_PER_SECOND};
 use rusqlite::{params, Connection};
@@ -328,6 +332,14 @@ impl Index {
                  text,
                  words,
                  tokenize = 'unicode61'
+             );
+             CREATE TABLE IF NOT EXISTS visual_embeddings (
+                 asset_id TEXT NOT NULL,
+                 time_ticks INTEGER NOT NULL,
+                 vector BLOB NOT NULL,
+                 dim INTEGER NOT NULL,
+                 label TEXT,
+                 PRIMARY KEY (asset_id, time_ticks)
              );",
         )?;
         // Backfill transcript search for indexes created before FTS existed.
@@ -665,6 +677,103 @@ impl Index {
             return Ok(None);
         };
         parse_typed(kind, payload).map(Some)
+    }
+
+    /// Store or replace a visual embedding for an asset time.
+    pub fn put_embedding(
+        &self,
+        asset_id: &str,
+        time_ticks: i64,
+        vector: &[f32],
+        label: Option<&str>,
+    ) -> Result<(), IndexError> {
+        let bytes = embed::encode_vector(vector);
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO visual_embeddings (asset_id, time_ticks, vector, dim, label)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(asset_id, time_ticks) DO UPDATE SET
+                 vector = excluded.vector, dim = excluded.dim, label = excluded.label",
+            params![asset_id, time_ticks, bytes, vector.len() as i64, label],
+        )?;
+        Ok(())
+    }
+
+    /// List stored embeddings, optionally for one asset.
+    pub fn list_embeddings(
+        &self,
+        asset_id: Option<&str>,
+    ) -> Result<Vec<EmbeddingRecord>, IndexError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = Vec::new();
+        let read_row = |row: &rusqlite::Row<'_>| -> Result<EmbeddingRecord, rusqlite::Error> {
+            let bytes: Vec<u8> = row.get(2)?;
+            Ok(EmbeddingRecord {
+                asset_id: row.get(0)?,
+                time_ticks: row.get(1)?,
+                vector: embed::decode_vector(&bytes),
+                label: row.get(3)?,
+            })
+        };
+        match asset_id {
+            Some(asset_id) => {
+                let mut stmt = conn.prepare(
+                    "SELECT asset_id, time_ticks, vector, label FROM visual_embeddings
+                     WHERE asset_id = ?1 ORDER BY time_ticks",
+                )?;
+                let rows = stmt.query_map(params![asset_id], read_row)?;
+                for row in rows {
+                    records.push(row?);
+                }
+            }
+            None => {
+                let mut stmt = conn.prepare(
+                    "SELECT asset_id, time_ticks, vector, label FROM visual_embeddings
+                     ORDER BY asset_id, time_ticks",
+                )?;
+                let rows = stmt.query_map([], read_row)?;
+                for row in rows {
+                    records.push(row?);
+                }
+            }
+        }
+        Ok(records)
+    }
+
+    /// Remove all embeddings for an asset. Returns the number of rows removed.
+    pub fn clear_embeddings(&self, asset_id: &str) -> Result<usize, IndexError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = conn.execute(
+            "DELETE FROM visual_embeddings WHERE asset_id = ?1",
+            params![asset_id],
+        )?;
+        Ok(removed)
+    }
+
+    /// Rank stored embeddings by cosine similarity to a query vector.
+    pub fn search_embeddings(
+        &self,
+        query: &[f32],
+        limit: usize,
+    ) -> Result<Vec<EmbeddingHit>, IndexError> {
+        let records = self.list_embeddings(None)?;
+        let mut hits: Vec<EmbeddingHit> = records
+            .into_iter()
+            .map(|record| EmbeddingHit {
+                asset_id: record.asset_id,
+                time_ticks: record.time_ticks,
+                score: embed::cosine_similarity(query, &record.vector),
+                label: record.label,
+            })
+            .collect();
+        hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.asset_id.cmp(&b.asset_id))
+                .then_with(|| a.time_ticks.cmp(&b.time_ticks))
+        });
+        hits.truncate(limit.max(1));
+        Ok(hits)
     }
 }
 
