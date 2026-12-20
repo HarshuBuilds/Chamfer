@@ -65,6 +65,9 @@ Defaults: name `Quick Short`, 30 fps, scale `1.0`, CRF 28, presets
 - `<slug>-vertical.mp4` plus one `<slug>-vertical-<label>.mp4` per preset
 - `<slug>-vertical.srt` and `<slug>-vertical.vtt`
 - `qc_report.json` (QC on the vertical export)
+- `export_manifest.json` (sizes, SHA-256 hashes, export settings, and QC
+  summary for the latest export—check with `chamfer verify`; see
+  [cli-reference.md](cli-reference.md#preview-export-and-qc))
 - `quick_report.json` (inputs, settings, steps, outputs, loudness, warnings)
 
 The same workflow runs from the desktop app's always-visible **Quick** button;
