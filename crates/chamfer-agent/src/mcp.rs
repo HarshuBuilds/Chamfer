@@ -782,7 +782,7 @@ fn resource_descriptors() -> Vec<Value> {
     ]
 }
 
-fn recipe_description(name: &str) -> &'static str {
+pub fn recipe_description(name: &str) -> &'static str {
     match name {
         "rough-cut" => "Lay the primary video and music assets onto an empty timeline",
         "silence-cut" => "Remove silence ranges from a video clip into an undoable batch",
