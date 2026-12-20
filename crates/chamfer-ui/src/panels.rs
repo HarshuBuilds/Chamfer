@@ -1143,23 +1143,94 @@ fn keyframes_ui(
             .color(theme::MUTED),
     );
     let mut remove: Option<KeyframeId> = None;
+    let mut select: Option<KeyframeId> = None;
     for keyframe in &clip.keyframes {
+        let selected = app.inspector.selected_keyframe.as_ref() == Some(&keyframe.id);
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} @ {:.2}s = {:.2} ({})",
-                    keyframe.property,
-                    seconds(keyframe.time),
-                    keyframe.value,
-                    format!("{:?}", keyframe.interpolation).to_lowercase()
-                ))
-                .small()
-                .color(theme::TEXT),
-            );
+            if ui
+                .selectable_label(
+                    selected,
+                    RichText::new(format!(
+                        "{} @ {:.2}s = {:.2} ({})",
+                        keyframe.property,
+                        seconds(keyframe.time),
+                        keyframe.value,
+                        format!("{:?}", keyframe.interpolation).to_lowercase()
+                    ))
+                    .small()
+                    .color(theme::TEXT),
+                )
+                .clicked()
+            {
+                select = Some(keyframe.id.clone());
+            }
             if ui.small_button("x").clicked() {
                 remove = Some(keyframe.id.clone());
             }
         });
+    }
+    if let Some(keyframe_id) = select {
+        if let Some(keyframe) = clip.keyframes.iter().find(|k| k.id == keyframe_id) {
+            app.inspector.selected_keyframe = Some(keyframe_id);
+            app.inspector.edit_interpolation =
+                format!("{:?}", keyframe.interpolation).to_lowercase();
+            app.inspector.edit_bezier = keyframe.bezier.unwrap_or([0.25, 0.1, 0.25, 1.0]);
+            app.inspector.keyframe_value = keyframe.value;
+            app.inspector.keyframe_time_seconds = seconds(keyframe.time);
+        }
+    }
+    let selected_id = app
+        .inspector
+        .selected_keyframe
+        .clone()
+        .filter(|id| clip.keyframes.iter().any(|keyframe| &keyframe.id == id));
+    if let Some(keyframe_id) = selected_id {
+        ui.separator();
+        ui.label(
+            RichText::new(format!("Curve editor · {keyframe_id}"))
+                .strong()
+                .small()
+                .color(theme::TEXT),
+        );
+        ui.horizontal(|ui| {
+            ui.label("Interp");
+            egui::ComboBox::from_id_salt("curve_interp")
+                .selected_text(app.inspector.edit_interpolation.clone())
+                .show_ui(ui, |ui| {
+                    for option in ["linear", "hold", "ease", "bezier"] {
+                        ui.selectable_value(
+                            &mut app.inspector.edit_interpolation,
+                            option.to_owned(),
+                            option,
+                        );
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            ui.label("Time s");
+            ui.add(
+                egui::DragValue::new(&mut app.inspector.keyframe_time_seconds)
+                    .speed(0.05)
+                    .range(0.0..=3600.0),
+            );
+            ui.label("Value");
+            ui.add(egui::DragValue::new(&mut app.inspector.keyframe_value).speed(0.01));
+        });
+        if app.inspector.edit_interpolation == "bezier" {
+            ui.horizontal(|ui| {
+                ui.label("Handles");
+                for value in &mut app.inspector.edit_bezier {
+                    ui.add(egui::DragValue::new(value).speed(0.01).range(0.0..=1.0));
+                }
+            });
+        }
+        if ui.button("Apply curve").clicked() {
+            let value = app.inspector.keyframe_value;
+            let time = secs(app.inspector.keyframe_time_seconds);
+            let interpolation = app.inspector.edit_interpolation.clone();
+            let bezier = app.inspector.edit_bezier;
+            app.update_keyframe(clip_id, &keyframe_id, value, time, &interpolation, bezier);
+        }
     }
     ui.separator();
     ui.label(
@@ -1208,24 +1279,38 @@ fn keyframes_ui(
                 .color(theme::MUTED),
         );
         let width = ui.available_width().max(80.0);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 18.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 42.0), egui::Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, egui::CornerRadius::same(3), theme::BG);
         let duration = clip.duration.0.max(1) as f32;
+        let samples = chamfer_render::curve::sample_curve(clip, &property, 64);
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        for sample in &samples {
+            let value = sample.value as f32;
+            min = min.min(value);
+            max = max.max(value);
+        }
+        let span = (max - min).max(1e-4);
+        let points: Vec<egui::Pos2> = samples
+            .iter()
+            .map(|sample| {
+                let x = rect.left() + (sample.time_ticks as f32 / duration) * rect.width();
+                let normalized = ((sample.value as f32) - min) / span;
+                let y = rect.bottom() - 4.0 - normalized * (rect.height() - 8.0);
+                egui::pos2(x, y)
+            })
+            .collect();
+        for pair in points.windows(2) {
+            painter.line_segment([pair[0], pair[1]], egui::Stroke::new(1.5, theme::ACCENT));
+        }
         for keyframe in clip.keyframes.iter().filter(|k| k.property == property) {
             let x = rect.left() + (keyframe.time.0 as f32 / duration) * rect.width();
-            let center = egui::pos2(x, rect.center().y);
-            let r = 5.0;
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    egui::pos2(center.x, center.y - r),
-                    egui::pos2(center.x + r, center.y),
-                    egui::pos2(center.x, center.y + r),
-                    egui::pos2(center.x - r, center.y),
-                ],
-                theme::ACCENT,
-                egui::Stroke::new(1.0, theme::BG),
-            ));
+            let normalized = ((keyframe.value as f32) - min) / span;
+            let y = rect.bottom() - 4.0 - normalized * (rect.height() - 8.0);
+            let center = egui::pos2(x, y);
+            let selected = app.inspector.selected_keyframe.as_ref() == Some(&keyframe.id);
+            painter.circle_filled(center, if selected { 5.0 } else { 3.5 }, theme::ACCENT);
         }
     }
     if let Some(keyframe_id) = remove {
