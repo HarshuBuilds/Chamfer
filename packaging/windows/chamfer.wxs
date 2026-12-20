@@ -1,0 +1,79 @@
+﻿<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Chamfer"
+    Manufacturer="Chamfer"
+    Version="$(var.Version)"
+    UpgradeCode="7f0f7c2e-3b6a-4c9e-9f0a-2b6d8e4c1a55"
+    Scope="perUser">
+    <SummaryInformation Description="Chamfer local-first video editor (alpha)" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Chamfer is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Chamfer">
+        <Component Id="ChamferExeComponent" Guid="94b44ddf-c2f6-46b4-a9d3-be88677038db">
+          <File Id="ChamferExe" Source="$(var.SourceDir)\chamfer.exe" KeyPath="yes" />
+        </Component>
+        <Component Id="ChamferdExeComponent" Guid="47908ce5-7db5-47bd-8d47-5548dce1b57e">
+          <File Id="ChamferdExe" Source="$(var.SourceDir)\chamferd.exe" KeyPath="yes" />
+        </Component>
+        <Component Id="ReadmeComponent" Guid="e449d52b-c010-459c-980c-696f8af9eec6">
+          <File Id="ReadmeFile" Source="$(var.SourceDir)\README.md" KeyPath="yes" />
+        </Component>
+        <Component Id="InstallDocComponent" Guid="9f51e3de-f003-4cbf-8a6a-d29c6d5fb4bb">
+          <File Id="InstallDocFile" Source="$(var.SourceDir)\INSTALL.md" KeyPath="yes" />
+        </Component>
+        <Component Id="LicenseMitComponent" Guid="c04fa047-b431-4e89-be3b-e42006eb12f4">
+          <File Id="LicenseMitFile" Source="$(var.SourceDir)\LICENSE-MIT" KeyPath="yes" />
+        </Component>
+        <Component Id="LicenseApacheComponent" Guid="3e835f13-a182-415f-ad9f-448170e4b08f">
+          <File Id="LicenseApacheFile" Source="$(var.SourceDir)\LICENSE-APACHE" KeyPath="yes" />
+        </Component>
+        <Component Id="VersionTextComponent" Guid="f776ae32-1471-4a1e-b18d-796b8e7e94eb">
+          <File Id="VersionTextFile" Source="$(var.SourceDir)\VERSION.txt" KeyPath="yes" />
+        </Component>
+        <Component Id="VersionJsonComponent" Guid="75696612-c50a-423f-8d94-51da6dc6ecd1">
+          <File Id="VersionJsonFile" Source="$(var.SourceDir)\version.json" KeyPath="yes" />
+        </Component>
+        <Component Id="SetupFfmpegComponent" Guid="a0642d5c-cc1c-43cf-9b22-c08d15e94301">
+          <File Id="SetupFfmpegFile" Source="$(var.SourceDir)\setup-ffmpeg.cmd" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ChamferMenuFolder" Name="Chamfer">
+        <Component Id="StartMenuShortcutComponent" Guid="6b8899c3-8049-44f8-b2a5-bfb0a9d21281">
+          <Shortcut
+            Id="ChamferStartMenuShortcut"
+            Name="Chamfer"
+            Description="Chamfer local-first video editor"
+            Target="[#ChamferExe]"
+            WorkingDirectory="INSTALLFOLDER" />
+          <RemoveFolder Id="RemoveChamferMenuFolder" On="uninstall" />
+          <RegistryValue
+            Root="HKCU"
+            Key="Software\Chamfer"
+            Name="StartMenuShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Chamfer" Level="1">
+      <ComponentRef Id="ChamferExeComponent" />
+      <ComponentRef Id="ChamferdExeComponent" />
+      <ComponentRef Id="ReadmeComponent" />
+      <ComponentRef Id="InstallDocComponent" />
+      <ComponentRef Id="LicenseMitComponent" />
+      <ComponentRef Id="LicenseApacheComponent" />
+      <ComponentRef Id="VersionTextComponent" />
+      <ComponentRef Id="VersionJsonComponent" />
+      <ComponentRef Id="SetupFfmpegComponent" />
+      <ComponentRef Id="StartMenuShortcutComponent" />
+    </Feature>
+  </Package>
+</Wix>
+

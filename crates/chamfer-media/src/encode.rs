@@ -68,7 +68,8 @@ impl EncodeJob {
 }
 
 /// Hardware H.264 candidates in preference order per platform.
-fn hardware_candidates() -> &'static [&'static str] {
+#[must_use]
+pub fn hardware_candidates() -> &'static [&'static str] {
     #[cfg(target_os = "windows")]
     {
         &["h264_nvenc", "h264_qsv", "h264_amf"]
@@ -83,7 +84,9 @@ fn hardware_candidates() -> &'static [&'static str] {
     }
 }
 
-fn probe_encoder(ffmpeg: &Path, codec: &str) -> bool {
+/// Probe whether `ffmpeg` can encode a tiny H.264 test stream with `codec`.
+#[must_use]
+pub fn probe_encoder(ffmpeg: &Path, codec: &str) -> bool {
     Command::new(ffmpeg)
         .args([
             "-hide_banner",

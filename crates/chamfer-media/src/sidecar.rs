@@ -11,6 +11,10 @@ pub const FFPROBE_ENV: &str = "CHAMFER_FFPROBE";
 /// Environment override for the directory holding both executables.
 pub const FFMPEG_DIR_ENV: &str = "CHAMFER_FFMPEG_DIR";
 
+/// Default download URL for the Windows setup downloader (Gyan essentials zip).
+pub const DEFAULT_FFMPEG_URL: &str =
+    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+
 /// Paths to the FFmpeg sidecar executables.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sidecar {
@@ -18,10 +22,56 @@ pub struct Sidecar {
     pub ffprobe: PathBuf,
 }
 
+/// User-local directory where `chamfer setup ffmpeg` installs the sidecars.
+#[must_use]
+pub fn local_install_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(local).join("Chamfer").join("ffmpeg");
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            return PathBuf::from(profile)
+                .join("AppData")
+                .join("Local")
+                .join("Chamfer")
+                .join("ffmpeg");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("chamfer")
+                .join("ffmpeg");
+        }
+    }
+    std::env::temp_dir().join("chamfer").join("ffmpeg")
+}
+
+/// Built-in search directories for local/portable FFmpeg installs, in order.
+#[must_use]
+pub fn local_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let local = local_install_dir();
+    dirs.push(local.join("bin"));
+    dirs.push(local);
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.join("ffmpeg").join("bin"));
+            dirs.push(parent.join("ffmpeg"));
+        }
+    }
+    dirs
+}
+
 impl Sidecar {
     /// Locate `ffmpeg` and `ffprobe`.
     ///
-    /// Lookup order: explicit environment overrides, then `PATH`.
+    /// Lookup order: explicit environment overrides, `CHAMFER_FFMPEG_DIR`,
+    /// local/portable install directories, then `PATH`.
     pub fn discover() -> Result<Self, MediaError> {
         let ffmpeg = discover_binary("ffmpeg", FFMPEG_ENV)?;
         let ffprobe = discover_binary("ffprobe", FFPROBE_ENV)?;
@@ -57,6 +107,11 @@ fn discover_binary(name: &str, env_var: &str) -> Result<PathBuf, MediaError> {
             return Ok(found);
         }
     }
+    for dir in local_search_dirs() {
+        if let Some(found) = find_in_dir(&dir, name) {
+            return Ok(found);
+        }
+    }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             if let Some(found) = find_in_dir(&dir, name) {
@@ -65,7 +120,8 @@ fn discover_binary(name: &str, env_var: &str) -> Result<PathBuf, MediaError> {
         }
     }
     Err(MediaError::SidecarNotFound(format!(
-        "could not find '{name}' on PATH; install FFmpeg or set {env_var}"
+        "could not find '{name}' on PATH or in the Chamfer local install directory ({}); install FFmpeg, run `chamfer setup ffmpeg`, or set {env_var}",
+        local_install_dir().display()
     )))
 }
 
@@ -85,6 +141,12 @@ fn find_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+/// First line of `ffprobe -version`.
+pub fn ffprobe_version(ffprobe: &Path) -> Result<String, MediaError> {
+    let output = run_capture(ffprobe, &["-version"])?;
+    Ok(output.lines().next().unwrap_or("ffprobe").trim().to_owned())
+}
+
 pub(crate) fn run_capture(program: &Path, args: &[&str]) -> Result<String, MediaError> {
     let output = Command::new(program)
         .args(args)
@@ -101,4 +163,34 @@ pub(crate) fn run_capture(program: &Path, args: &[&str]) -> Result<String, Media
         });
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_in_dir_prefers_windows_executable_and_ignores_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(find_in_dir(dir.path(), "ffmpeg").is_none());
+        let name = if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        };
+        std::fs::write(dir.path().join(name), b"fake").unwrap();
+        assert_eq!(
+            find_in_dir(dir.path(), "ffmpeg"),
+            Some(dir.path().join(name))
+        );
+    }
+
+    #[test]
+    fn local_search_dirs_include_install_and_portable_layouts() {
+        let dirs = local_search_dirs();
+        assert!(!dirs.is_empty());
+        let install = local_install_dir();
+        assert!(dirs.iter().any(|dir| dir == &install));
+        assert!(dirs.iter().any(|dir| dir == &install.join("bin")));
+    }
 }

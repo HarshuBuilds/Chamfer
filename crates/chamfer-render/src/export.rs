@@ -127,11 +127,14 @@ pub struct ExportResult {
 }
 
 fn sibling_hidden(output: &Path, suffix: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let name = output
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("output.mp4");
-    output.with_file_name(format!(".{name}.{}.{suffix}", std::process::id()))
+    output.with_file_name(format!(".{name}.{}-{seq}.{suffix}", std::process::id()))
 }
 
 /// Remove stale hidden temp files left by an export process killed mid-write

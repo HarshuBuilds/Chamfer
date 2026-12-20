@@ -23,11 +23,15 @@ pub use backend::{
 };
 pub use decode::FrameStream;
 pub use decode::{DecodeOpts, Frame, PixelFormat};
-pub use encode::{resolve_video_encoder, EncodeJob, EncoderChoice, Mp4Encoder};
+pub use encode::{
+    hardware_candidates, probe_encoder, resolve_video_encoder, EncodeJob, EncoderChoice, Mp4Encoder,
+};
 pub use error::MediaError;
 pub use probe::{
     parse_probe_json, parse_seconds_to_ticks, probe_with, validate_v1_supported, AudioStreamInfo,
     MediaProbe, VideoStreamInfo,
 };
 pub use service::{DecodeService, DecodeStats, FrameCache, FrameCacheKey};
-pub use sidecar::Sidecar;
+pub use sidecar::{
+    ffprobe_version, local_install_dir, local_search_dirs, Sidecar, DEFAULT_FFMPEG_URL,
+};

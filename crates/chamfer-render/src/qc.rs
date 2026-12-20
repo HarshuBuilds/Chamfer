@@ -1561,18 +1561,32 @@ pub fn write_qc_report(path: &Path, report: &QcReport) -> Result<(), RenderError
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("qc_report.json");
-    let temp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static REPORT_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = REPORT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!(".{file_name}.{}-{seq}.tmp", std::process::id()));
     {
         use std::io::Write;
         let mut file = std::fs::File::create(&temp)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
     }
-    if let Err(err) = std::fs::rename(&temp, path) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(err.into());
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match std::fs::rename(&temp, path) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
     }
-    Ok(())
+    let _ = std::fs::remove_file(&temp);
+    Err(last_err
+        .unwrap_or_else(|| std::io::Error::other("failed to publish QC report"))
+        .into())
 }
 
 /// Human-readable QC summary (one line per finding plus totals).
