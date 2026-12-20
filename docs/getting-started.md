@@ -54,6 +54,16 @@ Chamfer searches, in order: `CHAMFER_FFMPEG` / `CHAMFER_FFPROBE` overrides,
 an `ffmpeg` folder next to the executable, then `PATH`. Details and options:
 [windows-install.md](windows-install.md#ffmpeg-setup-check-and-downloader).
 
+Already have a folder of rushes, a music track, and a brief? Skip ahead:
+
+```powershell
+chamfer quick C:\footage\rushes --name "My Short"
+```
+
+`quick` imports, analyzes, cuts, captions, ducks, normalizes, reframes, renders
+variants, runs QC, and writes `quick_report.json` in one command. See
+[shortform-workflows.md](shortform-workflows.md#one-command-chamfer-quick-m6-14).
+
 Confirm the build:
 
 ```powershell
@@ -139,7 +149,10 @@ chamfer.exe --gui --project MyFirst.chamfer --name "My First Cut" --width 1080 -
 ```
 
 The desktop app uses the same engine, command bus, op history, and export
-pipeline as the CLI. It can also start an embedded local server for an agent
+pipeline as the CLI. The top bar's **Quick** button runs the one-command
+short-form workflow from a rushes folder (see
+[shortform-workflows.md](shortform-workflows.md#one-command-chamfer-quick-m6-14)).
+It can also start an embedded local server for an agent
 (`--port`, `--agent name:mode:token:allowlist`), and the M3 demo
 ([docs/demos/m3-gate.md](demos/m3-gate.md)) shows human + agent co-editing.
 
