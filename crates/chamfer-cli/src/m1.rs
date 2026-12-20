@@ -811,6 +811,7 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
         target_lufs: None,
         true_peak_db: -1.0,
         encoder,
+        revision: bundle.revision(),
         ..ExportSettings::new(args.output.clone())
     };
     let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
@@ -867,10 +868,11 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
             "renderer": renderer_name,
             "qc_report": result.qc_report_path.display().to_string(),
             "qc": result.qc.brief(),
+            "manifest": result.manifest_path.display().to_string(),
         }));
     }
     Ok(format!(
-        "Exported {} ({}x{}, {}/{} fps, {} frames, {})\n  bytes: {}\n  audio peak: {:.2} dBFS (limiter gain {:.3})\n  QC: {} ({} error(s), {} warning(s)) -> {}\n",
+        "Exported {} ({}x{}, {}/{} fps, {} frames, {})\n  bytes: {}\n  audio peak: {:.2} dBFS (limiter gain {:.3})\n  QC: {} ({} error(s), {} warning(s)) -> {}\n  manifest: {}\n",
         result.output_path.display(),
         result.width,
         result.height,
@@ -884,7 +886,8 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
         if result.qc.passed { "PASS" } else { "FAIL" },
         result.qc.summary.errors,
         result.qc.summary.warnings,
-        result.qc_report_path.display()
+        result.qc_report_path.display(),
+        result.manifest_path.display()
     ))
 }
 
