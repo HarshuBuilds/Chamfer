@@ -27,6 +27,10 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 | [014](#adr-014--actor-tokens-permissions-audit-log-and-sqlite-jobindex-stores) | Actor tokens, permissions, audit log, and SQLite job/index stores | Accepted | 2026-12-19 |
 | [015](#adr-015--desktop-ui-as-a-pure-client-with-embedded-server-and-audio-clock) | Desktop UI as a pure client with embedded server and audio clock | Accepted | 2026-12-19 |
 | [016](#adr-016--allow-unlicense-for-optional-whisper-rs-transcription) | Allow Unlicense for optional whisper-rs transcription | Accepted | 2026-12-20 |
+| [017](#adr-017--branch-snapshots-with-replay-merge-leases-and-compensating-per-agent-undo) | Branch snapshots with replay merge, leases, and compensating per-agent undo | Accepted | 2026-12-20 |
+| [018](#adr-018--declarative-plugin-manifests-and-shareable-skill-packages) | Declarative plugin manifests and shareable skill packages | Accepted | 2026-12-20 |
+| [019](#adr-019--edl-fcpxml-and-fcp7-xml-interchange-with-boundary-conversion) | EDL, FCPXML, and FCP7 XML interchange with boundary conversion | Accepted | 2026-12-20 |
+| [020](#adr-020--keep-egui-desktop-frontend-and-defer-alternate-frontends) | Keep egui desktop frontend and defer alternate frontends | Accepted | 2026-12-20 |
 
 ---
 
@@ -219,6 +223,54 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 **Decision.** Allow `Unlicense` in `deny.toml` alongside the existing permissive licenses. The Unlicense is an OSI-approved public-domain dedication compatible with MIT OR Apache-2.0; GPL/AGPL/PolyForm and other incompatible terms stay forbidden. The feature remains optional and off by default, and no whisper-rs code is vendored or compiled in the default build.
 
 **Consequences.** `cargo deny check` and the CI action's `--all-features` graph accept `whisper-rs`/`whisper-rs-sys`; enabling the feature still requires cmake/libclang and a C/C++ toolchain. Future `Unlicense` dependencies are allowed by policy without further ADRs.
+
+---
+
+## ADR-017 — Branch snapshots with replay merge, leases, and compensating per-agent undo
+
+**Status:** Accepted · 2026-12-20
+
+**Context.** M6-01/M6-02 require agents to explore edits off the main line while humans merge or discard them, and require concurrent agents to avoid silently overwriting each other. The op log is linear and order-dependent (ADR-003), so automatic merge is unsafe.
+
+**Decision.** Branches (in `chamfer_store::branches`, stored as JSON under `<bundle>/branches/`) hold a full project snapshot at a base revision plus ordered batches. Merge and cherry-pick replay selected batches as typed ops through the normal op bus against the current main revision; no automatic conflict resolution is attempted. Coordination uses in-memory time-limited leases (`chamfer_agent::locks`) on `project`, `timeline`, `track:<id>`, and `clip:<id>`, checked before mutating ops and released on expiry, explicit release, or WebSocket disconnect. Per-agent undo applies the target actor's latest not-yet-undone batch inverse as a new forward batch, leaving other actors' edits intact.
+
+**Consequences.** Branch edits and branch renders never disturb the main session; merging still validates overlap, stale revisions, permissions, and leases. Leases are advisory across processes (same server session only) and expire by TTL. Per-agent undo creates new history revisions instead of rewinding shared history, so redo remains coherent.
+
+---
+
+## ADR-018 — Declarative plugin manifests and shareable skill packages
+
+**Status:** Accepted · 2026-12-20
+
+**Context.** M6-08 needs external plugins to register effects without loading untrusted dynamic libraries into the engine process, and needs a portable unit for sharing recipes/prompts.
+
+**Decision.** Plugins are JSON manifests (`plugin.json`, schema version 1) validated by the new `chamfer-plugin` crate. Each effect declares a `kind`, parameter schema, and a `processor` from the SDK's supported list; processors are implemented in-tree (starting with `tint` in `chamfer-compositor`) so preview and export stay deterministic and MIT/Apache-2.0 clean. Sessions load plugins from `<bundle>/plugins` and `./plugins`. Skill/template packages are `skill/skill.json` files with a prompt, tags, and a validated list of built-in recipe names, stored under `<bundle>/skills`.
+
+**Consequences.** No native code loading or sandboxing is needed in v1; adding a new processor requires an engine release and an ADR if it changes the dependency/licensing boundary. External plugins can still be authored, versioned, and loaded as data, and skill packages can be zipped or shared as folders.
+
+---
+
+## ADR-019 — EDL, FCPXML, and FCP7 XML interchange with boundary conversion
+
+**Status:** Accepted · 2026-12-20
+
+**Context.** M6-07 requires interchange beyond OTIO. External tools expect frame-based formats, while Chamfer's model uses exact integer ticks (ADR-007).
+
+**Decision.** Add `chamfer-cli::interchange` with export and parse functions for CMX3600 EDL, FCPXML 1.9, and FCP7 XML (`xmeml` v4), plus CLI commands (`export-edl`, `export-fcpxml`, `export-fcpxml-xml`, `parse-*`). Conversion between ticks and frames happens only at the document boundary using the sequence frame rate; round-trip comparison uses ±1 frame tolerance. Track names/kinds use Chamfer metadata comments (EDL) or attributes (`chamferTrack`/`chamferKind` in FCPXML and FCP7 track tags) so they survive round trips; files remain readable by external tools that ignore unknown comments/attributes.
+
+**Consequences.** No new dependencies are required. Parsers intentionally support Chamfer-exported structures and basic external documents; complex external timelines (nested sequences, filters) are not imported. EDL timecode is non-drop and nominal-rate; exact fractional rates travel in the Chamfer FPS comment. Validation in real NLEs remains a follow-up task.
+
+---
+
+## ADR-020 — Keep egui desktop frontend and defer alternate frontends
+
+**Status:** Accepted · 2026-12-20
+
+**Context.** M6-10 asks whether to switch to a Tauri/React or browser frontend without changing the engine.
+
+**Decision.** Keep the `egui`/`eframe` desktop client as the v1 frontend and do not add Tauri/React or a browser UI now. Prototype notes and the evaluation are recorded in `docs/alternate-frontend.md`. Any future web/Tauri client must consume the existing `chamferd` HTTP/WS/MCP surface as a pure client (ADR-015) without engine forks; interactive frame streaming would need its own design before a browser client is scheduled.
+
+**Consequences.** No new JavaScript toolchain or WebView runtime dependency enters the workspace. The engine/API surface remains the canonical integration point, so a future frontend can be added without touching the model, op bus, or evaluator. Desktop-specific UX (native dialogs, embedded wgpu preview) stays in the egui shell.
 
 ---
 
