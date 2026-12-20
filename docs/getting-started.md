@@ -64,11 +64,19 @@ chamfer quick C:\footage\rushes --name "My Short"
 variants, runs QC, and writes `quick_report.json` in one command. See
 [shortform-workflows.md](shortform-workflows.md#one-command-chamfer-quick-m6-14).
 
-Confirm the build:
+Confirm the build and environment health:
 
 ```powershell
 chamfer version --json
+chamfer doctor
 ```
+
+`chamfer doctor` checks FFmpeg (required), whisper, the `chamferd` MCP daemon,
+and environment overrides, printing hints for anything missing; it exits
+non-zero when FFmpeg is unavailable. If you want local speech-to-text instead
+of brief-text word timing, install a whisper model with
+`chamfer setup whisper --download` and set `CHAMFER_WHISPER_MODEL` as the
+hint shows.
 
 ## 3. Create a project and import media
 
@@ -164,8 +172,10 @@ Start the headless daemon in MCP stdio mode:
 chamferd.exe --mcp-stdio --project MyFirst.chamfer --actor my-agent:edit:dev-token:C:\media
 ```
 
-Point an MCP client at that command (see [mcp-setup.md](mcp-setup.md)), then
-call tools such as `project_summary`, `media_import`, `op_preview`,
+Point an MCP client at that command (see [mcp-setup.md](mcp-setup.md), or
+generate the client entry with
+`chamfer setup mcp --client claude --project MyFirst.chamfer`), then call
+tools such as `project_summary`, `media_import`, `op_preview`,
 `op_apply`, `recipe_run`, `render_start`, and `job_status`. Every tool call
 goes through the same typed op bus, receipts, permissions, audit log, and undo
 history as the CLI.
