@@ -846,6 +846,7 @@ dependencies = [
 name = "chamfer-cli"
 version = "0.1.0"
 dependencies = [
+ "chamfer-agent",
  "chamfer-audio",
  "chamfer-compositor",
  "chamfer-media",
