@@ -1,0 +1,181 @@
+# MCP setup for agents
+
+Chamfer exposes the same 30 tools over MCP (stdio and streamable HTTP), HTTP,
+WebSocket, and the CLI. All surfaces submit typed operations through one
+command bus with permission checks, atomic batches, read-back receipts, and a
+shared undo history.
+
+## Prerequisites
+
+1. Install Chamfer and FFmpeg (`chamfer setup check --require`) — see
+   [windows-install.md](windows-install.md) and
+   [getting-started.md](getting-started.md).
+2. Know the path to `chamferd.exe`:
+   - MSI install: `%LOCALAPPDATA%\Chamfer\chamferd.exe`
+   - Portable ZIP: `<extracted folder>\chamferd.exe`
+   - Source build: `target\release\chamferd.exe`
+3. Choose the project bundle path and a folder allowlist for media access.
+
+## Stdio setup (recommended for desktop MCP clients)
+
+The MCP server runs as a child process reading newline-delimited JSON-RPC 2.0
+on stdin and writing responses on stdout. `--mcp-stdio` requires `--project`
+and one actor.
+
+```powershell
+chamferd.exe --mcp-stdio ^
+  --project C:\work\MyVideo.chamfer ^
+  --create --name "My Video" --width 1080 --height 1920 --fps 30 ^
+  --actor "my-agent:edit:dev-token:C:/work"
+```
+
+Typical MCP client configuration (use your own paths and token; note JSON
+requires escaping backslashes in Windows paths):
+
+```json
+{
+  "mcpServers": {
+    "chamfer": {
+      "command": "C:\\Users\\you\\AppData\\Local\\Chamfer\\chamferd.exe",
+      "args": [
+        "--mcp-stdio",
+        "--project",
+        "C:\\work\\MyVideo.chamfer",
+        "--create",
+        "--name",
+        "My Video",
+        "--width",
+        "1080",
+        "--height",
+        "1920",
+        "--fps",
+        "30",
+        "--actor",
+        "my-agent:edit:dev-token:C:/work"
+      ]
+    }
+  }
+}
+```
+
+- `--create` creates the bundle if it does not exist yet; omit it to require
+  an existing project.
+- Keep `--project`, the allowlist folder, and your media on local disk.
+- For `suggest` mode, writes return proposals with a confirmation token instead
+  of applying; the human approves in the UI or with the token.
+- The first `--actor` is used for stdio. Actor specs are
+  `name:mode:token[:allowlist1;allowlist2]` where the allowlist uses `;` between
+  folders. Example with two folders:
+  `"agent:edit:secret:C:/work;D:/rushes"`.
+
+### Actor permission modes
+
+| Mode | What it can do |
+|---|---|
+| `read_only` | Read/inspect tools only (project, timeline, media, analysis, render inspection, `qc_report`, history, presence) |
+| `suggest` | Read + preview plus `op_apply`/`recipe_run` as proposals for human approval; other writes are rejected |
+| `edit` | Normal editing: reads, previews, validated writes, renders, undo |
+| `autopilot` | Like `edit`; intended for trusted unattended agents |
+
+Additional limits apply through scopes, per-track/sequence restrictions,
+folder allowlists, batch size limits, destructive-op confirmation, and the
+admin kill switch. Every call is written to `<bundle>/logs/audit.jsonl`.
+
+## HTTP server setup (multi-client / live co-editing)
+
+Start `chamferd` without `--mcp-stdio` to run the loopback HTTP + WebSocket
+server:
+
+```powershell
+chamferd.exe --project C:\work\MyVideo.chamfer --create ^
+  --bind 127.0.0.1 --port 8787 ^
+  --actor "editor:edit:dev-token:C:/work" ^
+  --actor "agent:edit:agent-secret:C:/work"
+```
+
+It prints `chamferd listening on http://127.0.0.1:8787` (use `--port 0` to
+pick a free port). Clients authenticate with
+`Authorization: Bearer <actor-token>`.
+
+| Route | Purpose |
+|---|---|
+| `GET /health` | Liveness |
+| `GET /v1/projects` | List open project sessions |
+| `POST /v1/projects/open` | Open/create a project session |
+| `POST /v1/projects/{project}/tools/{tool}` | Call one tool |
+| `POST /v1/projects/{project}/mcp` | MCP JSON-RPC over streamable HTTP |
+| `GET /v1/projects/{project}/ws` | WebSocket events / presence |
+| `GET /v1/admin/actors` | List actors and modes |
+| `POST /v1/admin/revoke` | Kill switch: revoke an actor |
+
+The same actor token can be shared between the human editor and agent, or
+given to each separately with different modes.
+
+## MCP protocol surface
+
+- `initialize` returns server info (`chamfer`, version) and protocol
+  `2024-11-05`, plus `tools`, `resources`, and `prompts` capabilities.
+- `ping`, `tools/list`, `tools/call` are supported.
+- `resources/list` exposes `chamfer://project/summary`,
+  `chamfer://project/timeline`, and `chamfer://project/capabilities`.
+- `prompts/list` exposes one prompt per built-in recipe (9 recipes) with an
+  optional `options` argument.
+
+Tool results are JSON envelopes in `result.content[0].text`. Writes return
+receipts; check `data.verified == true` (or `result.verified`) before treating
+an edit as committed. `render_frame` / `render_contact_sheet` also return
+cached artifact paths inside the bundle.
+
+## Tools (30)
+
+| Group | Tools |
+|---|---|
+| Read/inspect | `capabilities`, `project_summary`, `timeline_get`, `clip_get`, `media_list`, `media_probe`, `transcript_get`, `scenes_get`, `beats_get`, `history_list`, `presence_get` |
+| Inspect media | `render_frame`, `render_contact_sheet`, `qc_report` |
+| Edit | `op_preview`, `op_apply`, `undo` |
+| Media management | `media_import`, `media_relink` |
+| Analysis | `analysis_start`, `analysis_status`, `analysis_cancel` |
+| Short-form | `captions_export`, `captions_import`, `loudness_get`, `render_start`, `render_variants`, `job_status`, `job_cancel` |
+| Recipes | `recipe_run` |
+
+## Recommended agent loop
+
+1. **Orient** — call `capabilities`, `project_summary`, and `timeline_get`.
+2. **Import/relink** — `media_import` (files, `paths`, or a `folder`) or
+   `media_relink` for offline assets. Both respect the actor allowlist; see
+   [relink.md](relink.md).
+3. **Preview before editing** — `op_preview` with `base_revision` and `ops`
+   shows the projected diff, warnings, and estimated dirty frames. Writes use
+   `op_apply` with the current `base_revision`; a stale revision is rejected
+   with structured conflict details.
+4. **Apply an atomic batch** — `op_apply` returns a receipt. Batch ops apply
+   completely or not at all; undo is the same command bus (`undo`).
+5. **Inspect** — `render_frame` at a timeline time or a contact sheet, then
+   `qc_report` when approaching delivery.
+6. **Render** — `render_start` queues a durable job; poll `job_status` or
+   cancel with `job_cancel`. `render_variants` exports multiple aspect ratios.
+7. **Verify** — confirm receipts are verified and inspect QC findings before
+   reporting completion.
+
+Example `tools/call` payloads:
+
+```json
+{"name": "media_import", "arguments": {"paths": ["C:/work/clip.mp4"], "intent": "import source"}}
+{"name": "op_apply", "arguments": {"base_revision": 1, "ops": [{"type": "add_clip", "...": "..."}], "intent": "place clip"}}
+{"name": "recipe_run", "arguments": {"recipe": "caption", "options": {"style": "karaoke", "words_per_caption": 4}}}
+{"name": "render_start", "arguments": {"output": "C:/work/out.mp4", "crf": 20}}
+```
+
+The complete working example is the M2 gate demo:
+`scripts/demo-m2.ps1` and [demos/m2-gate.md](demos/m2-gate.md). The short-form
+recipe workflow is in [shortform-workflows.md](shortform-workflows.md) and
+[skills/README.md](skills/README.md).
+
+## Permissions and audit troubleshooting
+
+- `forbidden`: mode/scope/track/allowlist rejected the call. Check the actor
+  spec and `capabilities`; use an allowlisted folder or a different actor mode.
+- `killed`: the actor was revoked through the admin kill switch.
+- `no_hardware` / render errors: see [troubleshooting.md](troubleshooting.md).
+- Every tool call, actor, revision, and outcome is recorded in
+  `<bundle>/logs/audit.jsonl`.

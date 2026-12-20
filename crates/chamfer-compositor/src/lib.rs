@@ -342,6 +342,26 @@ impl Renderer {
                 "scene dimensions must be positive".into(),
             ));
         }
+        // Fast path for a full-canvas opaque identity layer without effects:
+        // it hides every earlier layer and needs no sampling/blending/readback.
+        if let Some(layer) = scene.layers.last() {
+            if layer.transform.is_identity()
+                && layer.crop.is_identity()
+                && layer.opacity >= 1.0
+                && layer.effects.is_empty()
+                && layer.image.width == scene.width
+                && layer.image.height == scene.height
+                && layer
+                    .image
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[3] == 255)
+            {
+                return FrameImage::new(scene.width, scene.height, layer.image.pixels.clone());
+            }
+        }
         match self {
             Self::Cpu(cpu) => cpu.render(scene),
             Self::Gpu(gpu) => gpu.render(scene),

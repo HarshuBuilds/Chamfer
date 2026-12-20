@@ -21,21 +21,50 @@ pub fn linear_to_srgb(value: f32) -> f32 {
     }
 }
 
+static SRGB_U8_LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+static LINEAR_SRGB_U8_BOUNDS: std::sync::OnceLock<[f32; 255]> = std::sync::OnceLock::new();
+
 /// Convert an sRGB u8 to linear light in 0..1.
 #[must_use]
 pub fn srgb_u8_to_linear(value: u8) -> f32 {
-    srgb_to_linear(f32::from(value) / 255.0)
+    let lut = SRGB_U8_LUT.get_or_init(|| {
+        let mut table = [0.0f32; 256];
+        for (index, entry) in table.iter_mut().enumerate() {
+            *entry = srgb_to_linear(index as f32 / 255.0);
+        }
+        table
+    });
+    lut[value as usize]
 }
 
 /// Convert a linear component to sRGB u8 with clamping.
+///
+/// Uses precomputed sRGB thresholds so the hot compositing loop avoids a
+/// `powf` per channel while producing the same rounded byte as
+/// `(linear_to_srgb(value) * 255.0 + 0.5) as u8`.
 #[must_use]
 pub fn linear_to_srgb_u8(value: f32) -> u8 {
-    let clamped = if value.is_finite() {
-        value.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (linear_to_srgb(clamped) * 255.0 + 0.5) as u8
+    if !value.is_finite() || value <= 0.0 {
+        return 0;
+    }
+    if value >= 1.0 {
+        return 255;
+    }
+    let bounds = LINEAR_SRGB_U8_BOUNDS.get_or_init(|| {
+        let mut table = [0.0f32; 255];
+        for (index, entry) in table.iter_mut().enumerate() {
+            // Boundary where output increments from `index` to `index + 1`.
+            let srgb = (index as f32 + 0.5) / 255.0;
+            let linear = if srgb <= 0.040_45 {
+                srgb / 12.92
+            } else {
+                ((srgb + 0.055) / 1.055).powf(2.4)
+            };
+            *entry = linear;
+        }
+        table
+    });
+    bounds.partition_point(|&bound| value >= bound) as u8
 }
 
 /// Standard luma weights (Rec. 709).

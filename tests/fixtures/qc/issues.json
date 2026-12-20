@@ -1,0 +1,325 @@
+{
+  "duration_ticks": 1016064000000.0,
+  "findings": [
+    {
+      "check": "timeline",
+      "code": "missing_media",
+      "details": {
+        "asset_id": "v1",
+        "path": "offline/missing.mp4"
+      },
+      "message": "media file for asset 'v1' is offline: offline/missing.mp4",
+      "severity": "error"
+    },
+    {
+      "check": "timeline",
+      "code": "source_range_exceeds_asset",
+      "details": {
+        "asset_duration_ticks": 762048000000.0,
+        "asset_id": "v1",
+        "clip_id": "c1",
+        "source_end_ticks": 1016064000000.0
+      },
+      "message": "clip 'c1' reads past the end of asset 'v1' (1016064000000 > 762048000000 ticks)",
+      "severity": "error"
+    },
+    {
+      "check": "captions",
+      "code": "caption_reading_speed",
+      "details": {
+        "caption_id": "cap-fast",
+        "chars": 67.0,
+        "chars_per_second": 67.0,
+        "duration_ticks": 254016000000.0
+      },
+      "message": "caption 'cap-fast' is 67.0 chars/sec (limit 25)",
+      "severity": "warning"
+    },
+    {
+      "check": "captions",
+      "code": "caption_line_length",
+      "details": {
+        "caption_id": "cap-fast",
+        "chars": 67.0,
+        "line_index": 0.0
+      },
+      "message": "caption 'cap-fast' line 0 is 67 chars (limit 42)",
+      "severity": "warning"
+    },
+    {
+      "check": "captions",
+      "code": "caption_outside_timeline",
+      "details": {
+        "caption_id": "cap-overlap"
+      },
+      "message": "caption 'cap-overlap' ends after the timeline",
+      "severity": "warning"
+    },
+    {
+      "check": "captions",
+      "code": "caption_safe_area",
+      "details": {
+        "bounds": [
+          -221.1,
+          -113.0,
+          259.1,
+          157.0
+        ],
+        "caption_id": "cap-safe",
+        "safe_rect": [
+          96.0,
+          54.0,
+          1824.0,
+          1026.0
+        ]
+      },
+      "message": "caption 'cap-safe' extends outside the 5% safe area",
+      "severity": "warning"
+    },
+    {
+      "check": "captions",
+      "code": "caption_overlap",
+      "details": {
+        "caption_ids": [
+          "cap-fast",
+          "cap-overlap"
+        ]
+      },
+      "message": "captions 'cap-fast' and 'cap-overlap' overlap",
+      "severity": "warning"
+    },
+    {
+      "check": "captions",
+      "code": "caption_overlap",
+      "details": {
+        "caption_ids": [
+          "cap-overlap",
+          "cap-safe"
+        ]
+      },
+      "message": "captions 'cap-overlap' and 'cap-safe' overlap",
+      "severity": "warning"
+    },
+    {
+      "check": "frames",
+      "code": "black_frames",
+      "details": {
+        "duration_ticks": 135475200000.0,
+        "end_ticks": 135475200000.0,
+        "sampled_frames": 2.0,
+        "start_ticks": 0.0
+      },
+      "message": "black frames from 0 to 135475200000 ticks (0.53s)",
+      "severity": "warning"
+    },
+    {
+      "check": "frames",
+      "code": "frozen_frames",
+      "details": {
+        "duration_ticks": 135475200000.0,
+        "end_ticks": 135475200000.0,
+        "sampled_frames": 2.0,
+        "start_ticks": 0.0
+      },
+      "message": "frozen picture from 0 to 135475200000 ticks (0.53s)",
+      "severity": "warning"
+    },
+    {
+      "check": "frames",
+      "code": "frozen_frames",
+      "details": {
+        "duration_ticks": 516499200000.0,
+        "end_ticks": 897523200000.0,
+        "sampled_frames": 5.0,
+        "start_ticks": 381024000000.0
+      },
+      "message": "frozen picture from 381024000000 to 897523200000 ticks (2.03s)",
+      "severity": "error"
+    },
+    {
+      "check": "audio",
+      "code": "audio_clipping",
+      "details": {
+        "clipping_ranges": [
+          {
+            "duration_ticks": 253894284000.0,
+            "end_ticks": 888997788000.0,
+            "start_ticks": 635103504000.0
+          }
+        ],
+        "clipping_samples": 4000.0
+      },
+      "message": "audio clips: 4000 samples at or above 0.999",
+      "severity": "error"
+    },
+    {
+      "check": "audio",
+      "code": "audio_silence",
+      "details": {
+        "duration_ticks": 635040000000.0,
+        "end_ticks": 635040000000.0,
+        "start_ticks": 0.0
+      },
+      "message": "silence from 0 to 635040000000 ticks (2.50s)",
+      "severity": "warning"
+    },
+    {
+      "check": "audio",
+      "code": "true_peak_exceeded",
+      "details": {
+        "ceiling_db": -1.0,
+        "true_peak_db": 0.0
+      },
+      "message": "true peak 0.00 dBTP exceeds ceiling -1.00 dBTP",
+      "severity": "error"
+    },
+    {
+      "check": "audio",
+      "code": "loudness_out_of_range",
+      "details": {
+        "integrated_lufs": -1.1,
+        "target_lufs": -14.0,
+        "tolerance_lu": 1.0
+      },
+      "message": "integrated loudness -1.13 LUFS is outside -14.00 ± 1.00 LU",
+      "severity": "error"
+    },
+    {
+      "check": "export",
+      "code": "stream_mismatch",
+      "details": {
+        "actual": "1280x720",
+        "expected": "1920x1080",
+        "field": "resolution",
+        "stream": "video"
+      },
+      "message": "video is 1280x720 but sequence expects 1920x1080",
+      "severity": "error"
+    },
+    {
+      "check": "export",
+      "code": "stream_mismatch",
+      "details": {
+        "actual": "25/1",
+        "expected": "30/1",
+        "field": "frame_rate",
+        "stream": "video"
+      },
+      "message": "video frame rate 25/1 does not match expected 30/1",
+      "severity": "error"
+    },
+    {
+      "check": "export",
+      "code": "stream_mismatch",
+      "details": {
+        "stream": "audio"
+      },
+      "message": "exported file has no audio stream",
+      "severity": "error"
+    },
+    {
+      "check": "export",
+      "code": "duration_mismatch",
+      "details": {
+        "actual_duration_ticks": 889056000000.0,
+        "delta_ticks": 127008000000.0,
+        "expected_duration_ticks": 1016064000000.0,
+        "tolerance_ticks": 25401600000.0
+      },
+      "message": "exported duration 3.500s differs from expected 4.000s",
+      "severity": "error"
+    }
+  ],
+  "metrics": {
+    "audio": {
+      "analyzed": true,
+      "clipping_ranges": [
+        {
+          "duration_ticks": 253894284000.0,
+          "end_ticks": 888997788000.0,
+          "start_ticks": 635103504000.0
+        }
+      ],
+      "clipping_samples": 4000.0,
+      "duration_ticks": 1016064000000.0,
+      "integrated_lufs": -1.1,
+      "sample_peak_db": 0.0,
+      "silence_ranges": [
+        {
+          "duration_ticks": 635040000000.0,
+          "end_ticks": 635040000000.0,
+          "start_ticks": 0.0
+        }
+      ],
+      "true_peak_db": 0.0
+    },
+    "captions": {
+      "count": 3.0,
+      "max_cps": 67.0,
+      "max_line_chars": 67.0,
+      "safe_area_overflows": 1.0
+    },
+    "export": {
+      "audio_duration_ticks": 0.0,
+      "av_drift_ticks": 0.0,
+      "container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "container_duration_ticks": 889056000000.0,
+      "duration_delta_ticks": 127008000000.0,
+      "expected_duration_ticks": 1016064000000.0,
+      "frame_rate": "25/1",
+      "has_audio": false,
+      "has_video": true,
+      "height": 720.0,
+      "video_duration_ticks": 889056000000.0,
+      "width": 1280.0
+    },
+    "frames": {
+      "black_frames": 2.0,
+      "black_ranges": [
+        {
+          "duration_ticks": 135475200000.0,
+          "end_ticks": 135475200000.0,
+          "start_ticks": 0.0
+        }
+      ],
+      "frame_duration_ticks": 8467200000.0,
+      "frozen_ranges": [
+        {
+          "duration_ticks": 135475200000.0,
+          "end_ticks": 135475200000.0,
+          "start_ticks": 0.0
+        },
+        {
+          "duration_ticks": 516499200000.0,
+          "end_ticks": 897523200000.0,
+          "start_ticks": 381024000000.0
+        }
+      ],
+      "frozen_segments": 2.0,
+      "max_mean_luma": 200.0,
+      "min_mean_luma": 2.0,
+      "sampled_frames": 8.0
+    },
+    "timeline": {
+      "asset_count": 2.0,
+      "clip_count": 2.0,
+      "duration_ticks": 1016064000000.0,
+      "missing_media": 1.0,
+      "track_count": 3.0
+    }
+  },
+  "passed": false,
+  "schema_version": 1.0,
+  "summary": {
+    "checks_run": [
+      "timeline",
+      "captions",
+      "frames",
+      "audio",
+      "export"
+    ],
+    "errors": 10.0,
+    "passed": false,
+    "warnings": 9.0
+  }
+}

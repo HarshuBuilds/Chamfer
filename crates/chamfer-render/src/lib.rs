@@ -10,6 +10,7 @@ pub mod error;
 pub mod eval;
 pub mod export;
 pub mod image;
+pub mod qc;
 pub mod render;
 
 pub use error::RenderError;
@@ -18,4 +19,11 @@ pub use eval::{
 };
 pub use export::{export_mp4, ExportProgress, ExportResult, ExportSettings, ExportStage};
 pub use image::{contact_sheet, load_png, resize_bilinear, sample_frame_times, save_png};
+pub use qc::{
+    analyze_captions, analyze_export, analyze_frames, analyze_pcm, analyze_timeline,
+    default_report_path, evaluate_qc, frame_step, human_summary, run_qc, write_qc_report,
+    AudioMetrics, CaptionMetrics, ExportExpectation, ExportMetrics, FrameMetrics, FrameSample,
+    QcConfig, QcEvaluation, QcFinding, QcMetrics, QcRange, QcReport, QcSummary, TimelineMetrics,
+    QC_SCHEMA_VERSION,
+};
 pub use render::{transition_plan, FrameRenderer};

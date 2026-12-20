@@ -1,0 +1,43 @@
+name: Alpha feedback / feature request
+description: Share alpha usability feedback, a workflow that was hard, or an idea
+title: "[feedback] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Tell us what you were trying to make and where Chamfer helped or got in the way. Do not include private media, tokens, or credentials.
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What were you trying to make?
+      description: The kind of video, source media, target aspect ratio, and whether you used the CLI, desktop app, or an agent.
+    validations:
+      required: true
+  - type: textarea
+    id: friction
+    attributes:
+      label: What worked well, and what was hard?
+      description: Exact steps, confusing docs, rough UI moments, or missing capability.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested improvement (optional)
+  - type: input
+    id: version
+    attributes:
+      label: Output of `chamfer version --json`
+  - type: input
+    id: setup
+    attributes:
+      label: Output of `chamfer setup check --json`
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I checked docs/troubleshooting.md and searched existing issues.
+          required: true
+        - label: I removed private media, tokens, and credentials from this report.
+          required: true

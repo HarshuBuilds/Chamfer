@@ -107,7 +107,14 @@ Chamfer is building in public, engine-first, in seven milestones. This file desc
 
 Branches and versions, multi-agent locks, keyframe curve editing, color grading, audio DSP, macOS/Linux parity, FCPXML/EDL/XML interchange, plugin SDK, visual search and tracking, alternate frontend evaluation.
 
-**Gate:** each item ships complete with tests and docs, chosen by post-alpha user feedback.
+**Entry criteria:** M5 must pass first: ten external testers complete real videos, all reports are triaged, no open P0 blocker or data-loss bug remains, and the gate is signed off in the session log (`docs/qa/alpha-gate-review.md` is the current review record; as of 2026-12-20 the gate is blocked on M5-09). Do not start M6 tasks while the M5 gate is unmet.
+
+**Post-alpha sequencing (updated at the M5-10 gate review):** order the M6 task board by severity and frequency of alpha tester feedback, while keeping the board's task IDs stable:
+1. First fix any P0/P1 alpha follow-ups or repeated workflow friction surfaced by testers (new tasks go under the right milestone instead of renumbering).
+2. Prefer workflow-depth items that unblock real tester/agent usage first: branches/versions and multi-agent locks/leases (M6-01, M6-02), then keyframe curves/effects (M6-03), color grading depth (M6-04), and audio DSP depth (M6-05).
+3. Platform parity (M6-06), interchange depth (M6-07), plugin SDK (M6-08), visual search/tracking (M6-09), and alternate frontend ADR (M6-10) follow unless feedback reorders them; the ADR for M6-10 still requires a decision record before any frontend build.
+
+**Gate:** each item ships complete with tests and docs, chosen by post-alpha user feedback; the M6 milestone itself closes only when every M6 task is Done and this statement is demonstrated in the session log or a demo doc.
 
 ## v1 scope boundaries
 
@@ -117,7 +124,7 @@ Branches and versions, multi-agent locks, keyframe curve editing, color grading,
 
 ## How progress is tracked
 
-- [`PROGRESS.md`](PROGRESS.md) holds the live task board (78 tasks across M0–M6), the active task, the next three tasks, blockers, handoff notes, and the session log.
+- [`PROGRESS.md`](PROGRESS.md) holds the live task board (78 tasks across M0–M6), the active task, the next up to five tasks, blockers, handoff notes, and the session log.
 - [`AGENTS.md`](AGENTS.md) defines the mandatory workflow every agent follows at the start and end of each session.
 - [`DECISIONS.md`](DECISIONS.md) records locked architecture decisions.
 - `scripts/progress.ps1` validates `PROGRESS.md`; CI enforces it on every push and pull request.

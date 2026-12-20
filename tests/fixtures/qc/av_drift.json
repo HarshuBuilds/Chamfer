@@ -1,0 +1,76 @@
+{
+  "duration_ticks": 1016064000000.0,
+  "findings": [
+    {
+      "check": "export",
+      "code": "av_drift",
+      "details": {
+        "audio_duration_ticks": 127008000000.0,
+        "drift_ticks": 889056000000.0,
+        "tolerance_ticks": 25401600000.0,
+        "video_duration_ticks": 1016064000000.0
+      },
+      "message": "audio/video drift is 3.500s (limit 0.100s)",
+      "severity": "error"
+    }
+  ],
+  "metrics": {
+    "audio": {
+      "analyzed": false,
+      "clipping_ranges": [],
+      "clipping_samples": 0.0,
+      "duration_ticks": 0.0,
+      "integrated_lufs": null,
+      "sample_peak_db": null,
+      "silence_ranges": [],
+      "true_peak_db": null
+    },
+    "captions": {
+      "count": 0.0,
+      "max_cps": 0.0,
+      "max_line_chars": 0.0,
+      "safe_area_overflows": 0.0
+    },
+    "export": {
+      "audio_duration_ticks": 127008000000.0,
+      "av_drift_ticks": 889056000000.0,
+      "container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "container_duration_ticks": 1016064000000.0,
+      "duration_delta_ticks": 0.0,
+      "expected_duration_ticks": 1016064000000.0,
+      "frame_rate": "30/1",
+      "has_audio": true,
+      "has_video": true,
+      "height": 180.0,
+      "video_duration_ticks": 1016064000000.0,
+      "width": 320.0
+    },
+    "frames": {
+      "black_frames": 0.0,
+      "black_ranges": [],
+      "frame_duration_ticks": 0.0,
+      "frozen_ranges": [],
+      "frozen_segments": 0.0,
+      "max_mean_luma": 0.0,
+      "min_mean_luma": 0.0,
+      "sampled_frames": 0.0
+    },
+    "timeline": {
+      "asset_count": 0.0,
+      "clip_count": 0.0,
+      "duration_ticks": 0.0,
+      "missing_media": 0.0,
+      "track_count": 0.0
+    }
+  },
+  "passed": false,
+  "schema_version": 1.0,
+  "summary": {
+    "checks_run": [
+      "export"
+    ],
+    "errors": 1.0,
+    "passed": false,
+    "warnings": 0.0
+  }
+}

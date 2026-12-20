@@ -12,6 +12,7 @@ pub mod jobs;
 pub mod mcp;
 pub mod permissions;
 pub mod recipes;
+pub mod relink;
 pub mod session;
 pub mod tools;
 pub mod util;

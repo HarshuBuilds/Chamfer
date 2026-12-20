@@ -34,6 +34,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "op_apply",
     "undo",
     "media_import",
+    "media_relink",
     "analysis_start",
     "analysis_status",
     "analysis_cancel",
@@ -165,8 +166,24 @@ pub fn tool_descriptors() -> Vec<Value> {
     );
     push(
         "qc_report",
-        "Current QC findings: missing media, empty timeline, caption speed/length/overlap.",
-        empty_schema(),
+        "Run the QC engine: black/frozen frames, silence, clipping, loudness, true peak, caption speed/line length/safe area, missing media, stream/duration and A/V drift; writes qc_report.json.",
+        json!({
+            "type": "object",
+            "properties": {
+                "export": {"type": "string", "description": "Exported media file to verify"},
+                "report": {"type": "string", "description": "Where to write qc_report.json"},
+                "write": {"type": "boolean", "description": "Write the report (default false unless export/report is set)"},
+                "deep": {"type": "boolean", "default": true},
+                "check_frames": {"type": "boolean", "default": true},
+                "check_audio": {"type": "boolean", "default": true},
+                "target_lufs": {"type": "number"},
+                "true_peak_db": {"type": "number"},
+                "max_sampled_frames": {"type": "integer"},
+                "caption_max_cps": {"type": "number"},
+                "caption_max_line_chars": {"type": "integer"},
+                "caption_safe_margin_fraction": {"type": "number"}
+            }
+        }),
     );
     push(
         "history_list",
@@ -226,6 +243,22 @@ pub fn tool_descriptors() -> Vec<Value> {
                 "path": {"type": "string"},
                 "folder": {"type": "string"},
                 "recursive": {"type": "boolean", "default": true},
+                "intent": {"type": "string"}
+            }
+        }),
+    );
+    push(
+        "media_relink",
+        "List missing media or relink offline assets by explicit path or by scanning a folder for matching file names; dry-run supported.",
+        json!({
+            "type": "object",
+            "properties": {
+                "asset_id": {"type": "string"},
+                "path": {"type": "string"},
+                "folder": {"type": "string"},
+                "recursive": {"type": "boolean", "default": true},
+                "asset_ids": {"type": "array", "items": {"type": "string"}},
+                "dry_run": {"type": "boolean", "default": false},
                 "intent": {"type": "string"}
             }
         }),

@@ -14,15 +14,18 @@ A video editor built around one idea: **an agent should be able to work like an 
 
 ## Status
 
-**Short-form workflows complete (M4).** Chamfer now covers local analysis (whisper/word-timed transcripts, scene cuts with thumbnails, beats, VAD silence, subject hints), filler and silence cutting, captions with SRT/VTT import-export and reading-speed checks, guided 9:16 reframe with keyframes, beat sync, sidechain music ducking, EBU R128 loudness normalization with true peak, and one-action 16:9 / 9:16 / 1:1 / 4:5 variants. M0–M3 are done; the full M4 gate demo (a folder of rushes + brief + music → captioned 60-second vertical cut + three variants) is in [docs/demos/m4-gate.md](docs/demos/m4-gate.md).
+**Windows alpha hardening in progress (M5).** M0–M4 are done: the engine, wgpu compositor, agent/MCP surface, desktop app, and short-form workflows (local analysis, filler/silence cutting, captions, 9:16 reframe, beat sync, ducking, loudness normalization, multi-aspect variants). M5 adds Windows alpha packaging (portable ZIP + per-user MSI, FFmpeg setup check/downloader, version info), the Windows QA matrix, offline media relink, crash-safe exports/bundles, and QC gates. The M4 gate demo (rushes + brief + music → captioned 60-second vertical cut + three variants) is in [docs/demos/m4-gate.md](docs/demos/m4-gate.md); the Windows QA record is in [docs/qa/windows-alpha.md](docs/qa/windows-alpha.md).
 
-- **M0 gate demo:** [docs/demos/m0-gate.md](docs/demos/m0-gate.md)
-- **M1 gate demo:** [docs/demos/m1-gate.md](docs/demos/m1-gate.md)
-- **M2 gate demo:** [docs/demos/m2-gate.md](docs/demos/m2-gate.md)
-- **M3 gate demo:** [docs/demos/m3-gate.md](docs/demos/m3-gate.md)
-- **M4 gate demo:** [docs/demos/m4-gate.md](docs/demos/m4-gate.md)
+- **Alpha release notes (v0.1.0-alpha):** [docs/release-notes/v0.1.0-alpha.md](docs/release-notes/v0.1.0-alpha.md) · **Feedback:** [GitHub Issues](https://github.com/HarshuBuilds/Chamfer/issues/new/choose)
+- **Start here (install → first export):** [docs/getting-started.md](docs/getting-started.md)
+- **Windows install, FFmpeg setup, packaging:** [docs/windows-install.md](docs/windows-install.md)
+- **MCP setup for agents:** [docs/mcp-setup.md](docs/mcp-setup.md)
+- **CLI reference:** [docs/cli-reference.md](docs/cli-reference.md)
+- **Built-in skills (recipes):** [docs/skills/README.md](docs/skills/README.md)
 - **Short-form workflow guide:** [docs/shortform-workflows.md](docs/shortform-workflows.md)
-- **Built-in skill docs:** [docs/skills/README.md](docs/skills/README.md)
+- **Troubleshooting:** [docs/troubleshooting.md](docs/troubleshooting.md)
+- **QC engine:** [docs/qc.md](docs/qc.md) · **Offline media / relink:** [docs/relink.md](docs/relink.md) · **Crash recovery:** [docs/recovery.md](docs/recovery.md)
+- **M0 gate demo:** [docs/demos/m0-gate.md](docs/demos/m0-gate.md) · **M1:** [m1-gate.md](docs/demos/m1-gate.md) · **M2:** [m2-gate.md](docs/demos/m2-gate.md) · **M3:** [m3-gate.md](docs/demos/m3-gate.md) · **M4:** [m4-gate.md](docs/demos/m4-gate.md)
 - **Live status and next task:** [PROGRESS.md](PROGRESS.md)
 - **Milestones and exit gates:** [ROADMAP.md](ROADMAP.md)
 - **Locked architecture decisions:** [DECISIONS.md](DECISIONS.md)

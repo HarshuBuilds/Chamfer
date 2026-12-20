@@ -364,11 +364,12 @@ fn dispatch(
         "beats_get" => tool_beats_get(session, args),
         "render_frame" => tool_render_frame(session, args),
         "render_contact_sheet" => tool_render_contact_sheet(session, args),
-        "qc_report" => tool_qc_report(session),
+        "qc_report" => tool_qc_report(session, actor, args),
         "op_preview" => tool_op_preview(session, actor, args),
         "op_apply" => tool_op_apply(session, actor, args),
         "undo" => tool_undo(session, actor, args),
         "media_import" => tool_media_import(session, actor, args),
+        "media_relink" => tool_media_relink(session, actor, args),
         "analysis_start" => tool_analysis_start(session, args),
         "analysis_status" => tool_analysis_status(session, args),
         "analysis_cancel" => tool_analysis_cancel(session, args),
@@ -690,12 +691,11 @@ fn tool_media_list(session: &Arc<ProjectSession>) -> Result<Value, ToolError> {
 }
 
 fn asset_path(path: &str, bundle_path: &Path) -> PathBuf {
-    let candidate = Path::new(path);
-    if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        bundle_path.join(candidate)
-    }
+    crate::relink::resolve_asset_path(path, bundle_path)
+}
+
+fn missing_assets_json(missing: &[crate::relink::MissingAssetInfo]) -> Value {
+    json!(missing)
 }
 
 fn compact_probe(probe: &chamfer_media::MediaProbe) -> Value {
@@ -1304,139 +1304,161 @@ fn sheet_json(meta: &ArtifactMeta, columns: u32, cell_width: u32, cell_height: u
 
 // ---------------------------------------------------------------------- QC
 
-fn qc_evaluate(session: &Arc<ProjectSession>, project: &Project) -> Value {
-    let mut findings = Vec::new();
-    let Some(sequence) = project.sequence() else {
-        findings.push(json!({
-            "code": "missing_sequence",
-            "severity": "error",
-            "message": "project has no sequence"
-        }));
-        return json!({
-            "passed": false,
-            "findings": findings,
-            "summary": {"errors": 1, "warnings": 0}
-        });
-    };
-    let duration = sequence_duration(sequence);
-    if duration <= Tick::ZERO {
-        findings.push(json!({
-            "code": "empty_timeline",
-            "severity": "error",
-            "message": "timeline has no clips"
-        }));
+fn qc_config_from_args(args: &Args) -> Result<(chamfer_render::QcConfig, bool, bool), ToolError> {
+    let mut config = chamfer_render::QcConfig::default();
+    let deep = arg_bool(args, "deep").unwrap_or(true);
+    let check_frames = arg_bool(args, "check_frames").unwrap_or(deep);
+    let check_audio = arg_bool(args, "check_audio").unwrap_or(deep);
+    config.analyze_frames = check_frames;
+    config.analyze_audio = check_audio;
+    if let Some(value) = args.get("max_sampled_frames").and_then(Value::as_u64) {
+        config.max_sampled_frames = u32::try_from(value.clamp(1, 2000)).unwrap_or(120);
     }
-    let mut has_video_clip = false;
-    let mut has_audio_clip = false;
-    let mut referenced_assets: BTreeSet<String> = BTreeSet::new();
-    for track in &sequence.tracks {
-        for clip in &track.clips {
-            match track.kind {
-                TrackKind::Video => has_video_clip = true,
-                TrackKind::Audio => has_audio_clip = true,
-                TrackKind::Caption => {}
-            }
-            if let Some(asset_id) = &clip.asset_id {
-                referenced_assets.insert(asset_id.to_string());
-                match project.asset(asset_id) {
-                    None => findings.push(json!({
-                        "code": "missing_asset",
-                        "severity": "error",
-                        "message": format!("clip '{}' references unknown asset '{}'", clip.id, asset_id),
-                        "clip_id": clip.id,
-                        "asset_id": asset_id
-                    })),
-                    Some(asset) => {
-                        let path = asset_path(&asset.path, &session.path);
-                        if !path.is_file() {
-                            findings.push(json!({
-                                "code": "missing_media",
-                                "severity": "error",
-                                "message": format!("media file for asset '{}' is offline: {}", asset.id, path.display()),
-                                "asset_id": asset.id,
-                                "path": path.display().to_string()
-                            }));
-                        }
-                    }
-                }
-            }
+    if let Some(value) = args.get("black_luma_threshold").and_then(Value::as_f64) {
+        config.black_luma_threshold = value as f32;
+    }
+    if let Some(value) = args.get("frozen_diff_threshold").and_then(Value::as_f64) {
+        config.frozen_diff_threshold = value as f32;
+    }
+    if let Some(value) = args.get("silence_db").and_then(Value::as_f64) {
+        config.silence_db = value as f32;
+    }
+    if let Some(value) = args.get("clipping_level").and_then(Value::as_f64) {
+        config.clipping_level = value as f32;
+    }
+    if let Some(value) = args
+        .get("true_peak_db")
+        .or_else(|| args.get("true_peak_ceiling_db"))
+        .and_then(Value::as_f64)
+    {
+        config.true_peak_ceiling_db = value as f32;
+    }
+    if let Some(value) = args.get("target_lufs").and_then(Value::as_f64) {
+        if value.is_finite() {
+            config.target_lufs = Some(value as f32);
         }
     }
-    if !has_video_clip {
-        findings.push(json!({
-            "code": "no_video",
-            "severity": "warning",
-            "message": "timeline has no video clips"
-        }));
+    if let Some(value) = args.get("lufs_tolerance").and_then(Value::as_f64) {
+        config.lufs_tolerance = value as f32;
     }
-    if !has_audio_clip {
-        findings.push(json!({
-            "code": "no_audio",
-            "severity": "warning",
-            "message": "timeline has no audio clips"
-        }));
+    if let Some(value) = args.get("caption_max_cps").and_then(Value::as_f64) {
+        config.caption_max_cps = value as f32;
     }
-    let mut sorted_captions: Vec<&Caption> = project.captions.iter().collect();
-    sorted_captions.sort_by_key(|caption| caption.range.start);
-    for caption in &sorted_captions {
-        let chars = caption.text.chars().count();
-        let seconds = caption.range.duration().get() as f64 / TICKS_PER_SECOND as f64;
-        if seconds > 0.0 {
-            let cps = chars as f64 / seconds;
-            if cps > 25.0 {
-                findings.push(json!({
-                    "code": "caption_reading_speed",
-                    "severity": "warning",
-                    "message": format!("caption '{}' is {:.1} chars/sec (limit 25)", caption.id, cps),
-                    "caption_id": caption.id,
-                    "chars_per_second": (cps * 10.0).round() / 10.0
-                }));
-            }
-        }
-        if chars > 42 {
-            findings.push(json!({
-                "code": "caption_line_length",
-                "severity": "warning",
-                "message": format!("caption '{}' is {chars} chars (limit 42)", caption.id),
-                "caption_id": caption.id,
-                "chars": chars
-            }));
-        }
-        if caption.range.end > duration {
-            findings.push(json!({
-                "code": "caption_outside_timeline",
-                "severity": "warning",
-                "message": format!("caption '{}' ends after the timeline", caption.id),
-                "caption_id": caption.id
-            }));
-        }
+    if let Some(value) = args.get("caption_max_line_chars").and_then(Value::as_u64) {
+        config.caption_max_line_chars = value as usize;
     }
-    for pair in sorted_captions.windows(2) {
-        if pair[0].range.end > pair[1].range.start {
-            findings.push(json!({
-                "code": "caption_overlap",
-                "severity": "warning",
-                "message": format!("captions '{}' and '{}' overlap", pair[0].id, pair[1].id),
-                "caption_ids": [pair[0].id, pair[1].id]
-            }));
-        }
+    if let Some(value) = args
+        .get("caption_safe_margin_fraction")
+        .and_then(Value::as_f64)
+    {
+        config.caption_safe_margin_fraction = value as f32;
     }
-    let errors = findings
-        .iter()
-        .filter(|finding| finding["severity"] == "error")
-        .count();
-    let warnings = findings.len() - errors;
-    json!({
-        "passed": errors == 0,
-        "findings": findings,
-        "summary": {"errors": errors, "warnings": warnings},
-        "duration_ticks": duration.get()
-    })
+    if let Some(value) = args.get("av_drift_tolerance_ms").and_then(Value::as_i64) {
+        config.av_drift_tolerance_ticks = Tick::from_millis(value.max(0)).map_or(0, |t| t.get());
+    }
+    if let Some(value) = args.get("duration_tolerance_ms").and_then(Value::as_i64) {
+        config.duration_tolerance_ticks = Tick::from_millis(value.max(0)).map_or(0, |t| t.get());
+    }
+    Ok((config, check_frames, check_audio))
 }
 
-fn tool_qc_report(session: &Arc<ProjectSession>) -> Result<Value, ToolError> {
-    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
-    Ok(qc_evaluate(session, bundle.project()))
+fn qc_report_for_session(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<(chamfer_render::QcReport, Option<PathBuf>), ToolError> {
+    let (mut config, check_frames, check_audio) = qc_config_from_args(args)?;
+    config.analyze_frames = check_frames;
+    let (project, sequence) = {
+        let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+        (
+            bundle.project().clone(),
+            bundle.project().sequence().cloned(),
+        )
+    };
+    let export_input = arg_str(args, "export").or_else(|| arg_str(args, "path"));
+    let export_path = match export_input {
+        Some(input) => {
+            let path = actor.check_path(Path::new(&input), &session.path)?;
+            if !path.is_file() {
+                return Err(ToolError::with_details(
+                    "not_found",
+                    format!("exported file '{}' does not exist", path.display()),
+                    json!({"path": path.display().to_string()}),
+                ));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    let needs_renderer = config.analyze_frames || check_audio || export_path.is_some();
+    let report = if needs_renderer {
+        let sequence = sequence.ok_or_else(|| ToolError::invalid("project has no sequence"))?;
+        let mut renderer = open_renderer(session)?;
+        chamfer_render::run_qc(
+            &mut renderer,
+            &project,
+            &sequence,
+            export_path.as_deref(),
+            &config,
+            None,
+        )
+        .map_err(|err| ToolError::new("qc_failed", format!("QC failed: {err}")))?
+    } else {
+        let inputs = chamfer_render::QcEvaluation::default();
+        chamfer_render::evaluate_qc(
+            &project,
+            sequence.as_ref(),
+            Some(&session.path),
+            &config,
+            &inputs,
+        )
+    };
+    let write_arg = arg_str(args, "report").or_else(|| arg_str(args, "write"));
+    let report_path = if let Some(input) = write_arg {
+        Some(actor.check_path(Path::new(&input), &session.path)?)
+    } else if arg_bool(args, "write").unwrap_or(false) {
+        Some(session.path.join("logs/qc_report.json"))
+    } else {
+        export_path
+            .as_ref()
+            .map(|path| chamfer_render::default_report_path(path))
+    };
+    if let Some(path) = &report_path {
+        chamfer_render::write_qc_report(path, &report)
+            .map_err(|err| ToolError::new("qc_failed", format!("cannot write QC report: {err}")))?;
+    }
+    Ok((report, report_path))
+}
+
+fn qc_response(
+    report: &chamfer_render::QcReport,
+    report_path: Option<&Path>,
+) -> Result<Value, ToolError> {
+    let mut value = serde_json::to_value(report)
+        .map_err(|err| ToolError::internal(format!("cannot serialize QC report: {err}")))?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "report_path".into(),
+            report_path.map_or(Value::Null, |path| {
+                Value::String(path.display().to_string())
+            }),
+        );
+        object.insert(
+            "human_summary".into(),
+            Value::String(chamfer_render::human_summary(report)),
+        );
+    }
+    Ok(value)
+}
+
+fn tool_qc_report(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let (report, report_path) = qc_report_for_session(session, actor, args)?;
+    qc_response(&report, report_path.as_deref())
 }
 
 // -------------------------------------------------------------- write tools
@@ -2110,6 +2132,204 @@ fn next_asset_id_from(used: &mut BTreeSet<String>) -> String {
             return candidate;
         }
         next += 1;
+    }
+}
+
+fn tool_media_relink(
+    session: &Arc<ProjectSession>,
+    actor: &ActorConfig,
+    args: &Args,
+) -> Result<Value, ToolError> {
+    let (project, current) = {
+        let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+        (bundle.project().clone(), bundle.revision())
+    };
+    let dry_run = arg_bool(args, "dry_run").unwrap_or(false);
+    let missing = crate::relink::missing_assets(&project, &session.path);
+    if let Some(asset_id) = arg_str(args, "asset_id") {
+        let raw_path = arg_str(args, "path")
+            .or_else(|| arg_str(args, "new_path"))
+            .ok_or_else(|| ToolError::invalid("'path' is required when 'asset_id' is provided"))?;
+        let asset = project
+            .asset(&AssetId::new(&asset_id))
+            .ok_or_else(|| ToolError::not_found(format!("asset '{asset_id}' not found")))?;
+        let checked = actor.check_path(Path::new(&raw_path), &session.path)?;
+        if !checked.is_file() {
+            return Err(ToolError::with_details(
+                "not_found",
+                format!(
+                    "relink path '{}' is not an existing file",
+                    checked.display()
+                ),
+                json!({"asset_id": asset_id, "path": checked.display().to_string()}),
+            ));
+        }
+        if !asset_exists_extension_hint(&checked, asset) {
+            return Err(ToolError::with_details(
+                "invalid_request",
+                format!(
+                    "relink path '{}' does not look like a media file for asset '{}'",
+                    checked.display(),
+                    asset_id
+                ),
+                json!({
+                    "asset_id": asset_id,
+                    "path": checked.display().to_string(),
+                    "kind": asset.kind
+                }),
+            ));
+        }
+        let new_path = checked.display().to_string();
+        let ops = vec![Op::RelinkAsset {
+            asset_id: AssetId::new(&asset_id),
+            path: new_path.clone(),
+        }];
+        if dry_run {
+            return Ok(json!({
+                "applied": false,
+                "dry_run": true,
+                "resolved": [{
+                    "asset_id": asset_id,
+                    "name": asset.name,
+                    "old_path": asset.path,
+                    "new_path": new_path
+                }],
+                "unresolved": [],
+                "missing": missing_assets_json(&missing),
+                "revision": current
+            }));
+        }
+        let (view, verified) = apply_via_bus(
+            session,
+            &actor.name,
+            arg_str(args, "intent").as_deref().or(Some("relink media")),
+            current,
+            ops,
+        )?;
+        let remaining = crate::relink::missing_assets(
+            session
+                .bundle
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .project(),
+            &session.path,
+        );
+        return Ok(json!({
+            "applied": true,
+            "dry_run": false,
+            "resolved": [{
+                "asset_id": asset_id,
+                "name": asset.name,
+                "old_path": asset.path,
+                "new_path": new_path
+            }],
+            "unresolved": [],
+            "missing": missing_assets_json(&remaining),
+            "receipt": view,
+            "verified": verified
+        }));
+    }
+    if let Some(folder) = arg_str(args, "folder").or_else(|| arg_str(args, "dir")) {
+        let recursive = arg_bool(args, "recursive").unwrap_or(true);
+        let checked = actor.check_path(Path::new(&folder), &session.path)?;
+        if !checked.is_dir() {
+            return Err(ToolError::with_details(
+                "not_found",
+                format!("relink folder '{}' is not a directory", checked.display()),
+                json!({"folder": checked.display().to_string()}),
+            ));
+        }
+        let only: Option<Vec<String>> = args.get("asset_ids").and_then(|value| {
+            value.as_array().map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            })
+        });
+        let plan = crate::relink::plan_folder_relink(
+            &project,
+            &session.path,
+            &checked,
+            recursive,
+            only.as_deref(),
+        )
+        .map_err(|err| {
+            ToolError::with_details(
+                "invalid_request",
+                format!("cannot scan relink folder: {err}"),
+                json!({"folder": checked.display().to_string()}),
+            )
+        })?;
+        let ops = crate::relink::relink_matches_to_ops(&plan.resolved);
+        if dry_run || ops.is_empty() {
+            return Ok(json!({
+                "applied": false,
+                "dry_run": dry_run,
+                "folder": checked.display().to_string(),
+                "scanned_files": plan.scanned_files,
+                "resolved": plan.resolved,
+                "unresolved": plan.unresolved,
+                "missing": missing_assets_json(&plan.missing),
+                "revision": current
+            }));
+        }
+        let (view, verified) = apply_via_bus(
+            session,
+            &actor.name,
+            arg_str(args, "intent")
+                .as_deref()
+                .or(Some("relink missing media")),
+            current,
+            ops,
+        )?;
+        let remaining = crate::relink::missing_assets(
+            session
+                .bundle
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .project(),
+            &session.path,
+        );
+        return Ok(json!({
+            "applied": true,
+            "dry_run": false,
+            "folder": checked.display().to_string(),
+            "scanned_files": plan.scanned_files,
+            "resolved": plan.resolved,
+            "unresolved": plan.unresolved,
+            "missing": missing_assets_json(&remaining),
+            "receipt": view,
+            "verified": verified
+        }));
+    }
+    if arg_str(args, "path").is_some() {
+        return Err(ToolError::invalid("'asset_id' is required with 'path'"));
+    }
+    Ok(json!({
+        "applied": false,
+        "dry_run": dry_run,
+        "resolved": [],
+        "unresolved": [],
+        "missing": missing_assets_json(&missing),
+        "revision": current
+    }))
+}
+
+fn asset_exists_extension_hint(path: &Path, asset: &Asset) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match asset.kind {
+        AssetKind::Video => matches!(ext.as_str(), "mp4" | "mov" | "m4v" | "mkv" | "webm"),
+        AssetKind::Audio => matches!(
+            ext.as_str(),
+            "mp4" | "mov" | "wav" | "m4a" | "aac" | "flac" | "mp3"
+        ),
+        AssetKind::Image => matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp"),
+        AssetKind::Unknown => true,
     }
 }
 
@@ -3355,6 +3575,7 @@ fn tool_render_variants(
             keep_audio_wav: false,
             target_lufs,
             true_peak_db,
+            ..ExportSettings::new(output.clone())
         };
         let job_id = job.id.clone();
         let session_clone = session.clone();
@@ -3540,6 +3761,12 @@ fn handle_render_start(
         "progress": 0.0,
         "output": job.output
     }));
+    let qc = arg_bool(args, "qc").unwrap_or(true);
+    let qc_config = chamfer_render::QcConfig {
+        target_lufs,
+        true_peak_ceiling_db: true_peak_db,
+        ..chamfer_render::QcConfig::default()
+    };
     let settings = ExportSettings {
         output_path: output.clone(),
         crf,
@@ -3548,6 +3775,10 @@ fn handle_render_start(
         keep_audio_wav: false,
         target_lufs,
         true_peak_db,
+        qc,
+        qc_report_path: None,
+        qc_config,
+        encoder: Default::default(),
     };
     let job_id = job.id.clone();
     let session_clone = session.clone();
@@ -3657,7 +3888,9 @@ fn run_render_job(
                 "integrated_lufs": result.integrated_lufs,
                 "true_peak_db": result.true_peak_db,
                 "loudness_before_lufs": result.loudness_before_lufs,
-                "loudness_gain_db": result.loudness_gain_db
+                "loudness_gain_db": result.loudness_gain_db,
+                "qc": result.qc.brief(),
+                "qc_report": result.qc_report_path.display().to_string()
             }));
             job.output = result.output_path.display().to_string();
         }
@@ -3904,13 +4137,7 @@ fn tool_recipe_run(
     let mut render_job = Value::Null;
     let mut variants = Value::Null;
     if plan.qc {
-        let project_now = session
-            .bundle
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .project()
-            .clone();
-        let report = qc_evaluate(session, &project_now);
+        let report = tool_qc_report(session, actor, &Args::new())?;
         qc = report.clone();
         if let Some(render_args) = &plan.render_args {
             if report["passed"].as_bool() != Some(true) && arg_bool(args, "force") != Some(true) {

@@ -336,7 +336,7 @@ async fn mcp_http_transport_speaks_json_rpc_and_uses_tool_permissions() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 29);
+    assert_eq!(names.len(), 30);
     for expected in [
         "capabilities",
         "project_summary",

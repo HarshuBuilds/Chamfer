@@ -5,7 +5,9 @@ use crate::error::MediaError;
 use crate::probe::MediaProbe;
 use chamfer_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 
 /// Pixel format of a decoded [`Frame`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -143,6 +145,138 @@ pub(crate) fn decode_frame_with(
         });
     }
     Frame::new(width, height, PixelFormat::Rgba8, source_time, data)
+}
+
+/// A sequential stream of decoded RGBA8 frames for one asset.
+///
+/// Used by preview playback and export to avoid spawning FFmpeg for every
+/// frame: a single child process decodes consecutive frames through a pipe.
+pub trait FrameStream: Send {
+    /// Read the next frame, or `None` at end of stream.
+    fn next_frame(&mut self) -> Result<Option<Frame>, MediaError>;
+}
+
+/// FFmpeg-backed sequential frame stream with a bounded read-ahead buffer so
+/// decoding overlaps with compositing/encoding (and multiple streams decode in
+/// parallel instead of serializing on the caller's thread).
+pub struct Mp4FrameStream {
+    child: Child,
+    receiver: Option<std::sync::mpsc::Receiver<Result<Option<Frame>, MediaError>>>,
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Mp4FrameStream {
+    /// Start decoding `asset` from `start_time` (input seek).
+    pub fn start(
+        ffmpeg: &Path,
+        asset: &MediaAsset,
+        start_time: Tick,
+        opts: &DecodeOpts,
+    ) -> Result<Self, MediaError> {
+        let video = asset
+            .probe
+            .video
+            .as_ref()
+            .ok_or_else(|| MediaError::NoVideoStream(asset.path.display().to_string()))?;
+        let (width, height) = video.display_dimensions();
+        let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into()];
+        if start_time > Tick::ZERO {
+            args.push("-ss".into());
+            args.push(crate::backend::ticks_to_ffmpeg_seconds(start_time));
+        }
+        args.push("-i".into());
+        args.push(asset.path.display().to_string());
+        args.push("-an".into());
+        args.push("-sn".into());
+        if let Some(rate) = opts.target_frame_rate {
+            args.push("-vf".into());
+            args.push(format!("fps={}", frame_rate_argument(rate)));
+        }
+        args.push("-f".into());
+        args.push("rawvideo".into());
+        args.push("-pix_fmt".into());
+        args.push("rgba".into());
+        args.push("pipe:1".into());
+        let mut child = Command::new(ffmpeg)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|source| MediaError::Spawn {
+                program: ffmpeg.display().to_string(),
+                source,
+            })?;
+        let mut stdout = child.stdout.take().ok_or_else(|| MediaError::ToolFailed {
+            program: "ffmpeg".into(),
+            message: "failed to capture frame stream stdout".into(),
+        })?;
+        let expected = width as usize * height as usize * 4;
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let reader = std::thread::spawn(move || loop {
+            let mut data = vec![0u8; expected];
+            let mut filled = 0usize;
+            while filled < expected {
+                match stdout.read(&mut data[filled..]) {
+                    Ok(0) => {
+                        if filled == 0 {
+                            let _ = sender.send(Ok(None));
+                        } else {
+                            let _ = sender.send(Err(MediaError::UnexpectedFrameSize {
+                                got: filled,
+                                expected,
+                            }));
+                        }
+                        return;
+                    }
+                    Ok(read) => filled += read,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        let _ = sender.send(Err(err.into()));
+                        return;
+                    }
+                }
+            }
+            let frame = Frame::new(width, height, PixelFormat::Rgba8, Tick::ZERO, data);
+            if sender.send(frame.map(Some)).is_err() {
+                return;
+            }
+        });
+        Ok(Self {
+            child,
+            receiver: Some(receiver),
+            reader: Some(reader),
+        })
+    }
+}
+
+impl FrameStream for Mp4FrameStream {
+    fn next_frame(&mut self) -> Result<Option<Frame>, MediaError> {
+        let receiver = self
+            .receiver
+            .as_ref()
+            .ok_or_else(|| MediaError::ToolFailed {
+                program: "ffmpeg".into(),
+                message: "frame stream is closed".into(),
+            })?;
+        match receiver.recv() {
+            Ok(result) => result,
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+impl Drop for Mp4FrameStream {
+    fn drop(&mut self) {
+        // Drop the receiver first so a reader blocked on send unblocks, then
+        // terminate and reap FFmpeg.
+        drop(self.receiver.take());
+        let _ = self.child.kill();
+        if let Some(handle) = self.reader.take() {
+            let _ = handle.join();
+        }
+        let _ = self.child.wait();
+    }
 }
 
 fn decode_audio_args(asset: &MediaAsset, range: TimeRange) -> Vec<String> {

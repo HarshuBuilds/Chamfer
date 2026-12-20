@@ -403,7 +403,7 @@ pub fn tool_class(tool: &str) -> Option<ToolClass> {
         | "analysis_cancel" => ToolClass::Write,
         "render_start" | "render_variants" => ToolClass::Render,
         "analysis_start" => ToolClass::Analysis,
-        "media_import" => ToolClass::Media,
+        "media_import" | "media_relink" => ToolClass::Media,
         _ => return None,
     };
     Some(class)

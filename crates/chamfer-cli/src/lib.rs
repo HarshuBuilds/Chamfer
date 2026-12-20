@@ -6,10 +6,11 @@
 
 pub mod m1;
 pub mod otio;
+pub mod setup;
 
 pub use m1::{
-    CaptionAddArgs, ContactSheetArgs, EffectAddArgs, ExportArgs, KeyframeAddArgs, RenderFrameArgs,
-    TrackAudioArgs, TransitionAddArgs,
+    CaptionAddArgs, ContactSheetArgs, EffectAddArgs, ExportArgs, KeyframeAddArgs, QcArgs,
+    RenderFrameArgs, TrackAudioArgs, TransitionAddArgs,
 };
 
 use chamfer_media::{FfmpegBackend, MediaBackend};
@@ -127,6 +128,12 @@ pub enum Command {
     ContactSheet(ContactSheetArgs),
     /// Export the sequence to an MP4 (H.264/AAC) with optional chunking.
     Export(ExportArgs),
+    /// Run the QC engine and write `qc_report.json`.
+    Qc(QcArgs),
+    /// Print version, build, target, and FFmpeg information.
+    Version,
+    /// Check or install the FFmpeg sidecar.
+    Setup(setup::SetupArgs),
 }
 
 #[derive(Debug, Args)]
@@ -298,6 +305,9 @@ pub fn execute(cli: Cli) -> Result<String, CliError> {
         Command::RenderFrame(args) => m1::cmd_render_frame(args, json_output),
         Command::ContactSheet(args) => m1::cmd_contact_sheet(args, json_output),
         Command::Export(args) => m1::cmd_export(args, json_output),
+        Command::Qc(args) => m1::cmd_qc(args, json_output),
+        Command::Version => setup::cmd_version(json_output),
+        Command::Setup(args) => setup::cmd_setup(&args, json_output),
     }
 }
 

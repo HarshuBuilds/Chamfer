@@ -6,8 +6,8 @@ use chamfer_media::artifacts::{
 };
 use chamfer_media::service::{DecodeService, FrameCache, FrameCacheKey};
 use chamfer_media::{
-    decode::DecodeOpts, AudioBuffer, DecodeStats, EncodeJob, FfmpegBackend, Frame, FrameEncoder,
-    MediaAsset, MediaBackend, MediaError, MediaProbe, Sidecar,
+    decode::DecodeOpts, resolve_video_encoder, AudioBuffer, DecodeStats, EncodeJob, EncoderChoice,
+    FfmpegBackend, Frame, FrameEncoder, MediaAsset, MediaBackend, MediaError, MediaProbe, Sidecar,
 };
 use chamfer_time::{FrameRate, Tick, TimeRange, TICKS_PER_SECOND};
 use std::path::{Path, PathBuf};
@@ -593,4 +593,92 @@ fn decode_service_cancels_stale_seek_and_bounds_cache() {
     let stats: DecodeStats = fast.stats();
     assert_eq!(stats.decodes, 3);
     let _ = TICKS_PER_SECOND;
+}
+
+#[test]
+fn encoder_choice_resolves_software_and_auto_and_rejects_missing_hardware() {
+    let sidecar = Sidecar::discover().expect("ffmpeg on PATH");
+    assert_eq!(
+        resolve_video_encoder(&sidecar.ffmpeg, EncoderChoice::Software).unwrap(),
+        "libx264"
+    );
+    let auto = resolve_video_encoder(&sidecar.ffmpeg, EncoderChoice::Auto).unwrap();
+    assert!(matches!(
+        auto.as_str(),
+        "libx264" | "h264_nvenc" | "h264_qsv" | "h264_amf" | "h264_videotoolbox"
+    ));
+    // A bogus ffmpeg binary cannot provide a hardware encoder.
+    let hardware = resolve_video_encoder(
+        Path::new("definitely-not-an-ffmpeg-binary"),
+        EncoderChoice::Hardware,
+    );
+    assert!(hardware.is_err());
+    // Auto falls back to the CPU encoder when hardware probing fails.
+    let fallback = resolve_video_encoder(
+        Path::new("definitely-not-an-ffmpeg-binary"),
+        EncoderChoice::Auto,
+    )
+    .unwrap();
+    assert_eq!(fallback, "libx264");
+}
+
+#[test]
+fn sequential_frame_stream_matches_per_frame_decode() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = make_base_mp4(dir.path());
+    let backend = FfmpegBackend::new(Sidecar::discover().expect("ffmpeg on PATH"));
+    let asset = MediaAsset::open(&backend, &source).expect("probe source");
+    let opts = DecodeOpts::default();
+    let mut stream = backend
+        .open_frame_stream(&asset, Tick::ZERO, &opts)
+        .expect("open stream")
+        .expect("backend supports streaming");
+    for index in 0..5i64 {
+        let streamed = stream
+            .next_frame()
+            .expect("stream next")
+            .expect("stream frame");
+        let source_time = FrameRate::FPS_30.frame_to_ticks(index).unwrap();
+        let direct = backend
+            .decode_frame(&asset, source_time, &opts)
+            .expect("direct decode");
+        assert_eq!(streamed.width, direct.width);
+        assert_eq!(streamed.height, direct.height);
+        let max_diff = streamed
+            .data
+            .iter()
+            .zip(direct.data.iter())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff <= 2,
+            "stream frame {index} differs from per-frame decode by {max_diff}"
+        );
+    }
+}
+
+#[test]
+fn software_encoder_accepts_nv12_converted_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("nv12.mp4");
+    let backend = FfmpegBackend::new(Sidecar::discover().expect("ffmpeg on PATH"));
+    let fps = FrameRate::new(10, 1).unwrap();
+    let mut job = EncodeJob::new(output.clone(), 160, 90, fps);
+    job.encoder = EncoderChoice::Software;
+    let mut encoder = backend.open_encoder(&job).expect("open encoder");
+    for index in 0..4u8 {
+        let frame = Frame::solid(
+            160,
+            90,
+            [20 + index * 40, 60, 180 - index * 20, 255],
+            fps.frame_to_ticks(i64::from(index)).unwrap(),
+        );
+        encoder.write_frame(&frame).expect("write frame");
+    }
+    encoder.finish().expect("finish encode");
+    let probe = backend.probe(&output).expect("probe output");
+    let video = probe.video.expect("video stream");
+    assert_eq!((video.width, video.height), (160, 90));
+    assert_eq!(probe.duration, fps.frame_to_ticks(4).unwrap());
 }

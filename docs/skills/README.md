@@ -4,6 +4,34 @@ Recipes are deterministic plans of typed ops. `recipe_run` previews/applies
 them through the same op bus as manual edits, so every batch is undoable and
 returns a verified receipt. Each recipe accepts an `options` object.
 
+## How to run a skill
+
+Skills are exposed over MCP as prompts and through the `recipe_run` tool (there
+is no separate CLI recipe subcommand; the CLI composes the same ops directly):
+
+```json
+{
+  "name": "recipe_run",
+  "arguments": {
+    "recipe": "caption",
+    "options": { "style": "karaoke", "words_per_caption": 4 }
+  }
+}
+```
+
+- In `edit`/`autopilot` modes the recipe applies as atomic batch(es) and
+  returns verified receipts (each batch is undoable with `undo`).
+- In `suggest` mode the result is a proposal (projected diff and confirmation
+  token) instead of an applied edit, so a human can approve it.
+- `force: true` overrides a confirmation requirement where applicable.
+- Inspect the plan first with `capabilities` / `prompt_descriptors` (MCP
+  `prompts/list`) and read [shortform-workflows.md](../shortform-workflows.md)
+  for end-to-end options and examples.
+
+For example, the `shortform` recipe takes rushes, a brief, and music and
+produces a captioned vertical cut plus variants; the M4 gate demo in
+[../demos/m4-gate.md](../demos/m4-gate.md) is a complete worked run.
+
 | Recipe | Doc | What it does |
 |---|---|---|
 | `rough-cut` | [rough-cut.md](rough-cut.md) | Assemble clips from a manifest |

@@ -244,7 +244,7 @@ fn daemon_serves_http_mcp_and_keeps_jobs_across_restart() {
         Some(token),
         Some(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})),
     );
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 29);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 30);
 
     let imported = mcp_tool(
         &addr,
@@ -470,7 +470,7 @@ fn mcp_stdio_transport_serves_tools_and_exits_cleanly() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 29);
+    assert_eq!(names.len(), 30);
     assert!(names.contains(&"recipe_run"));
     let prompts = client.request("prompts/list", json!({}));
     assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 9);

@@ -1,6 +1,7 @@
 # Build output
 target/
 **/target/
+dist/
 
 # Local environment and secrets
 .env

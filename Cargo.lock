@@ -795,6 +795,11 @@ name = "chamfer"
 version = "0.1.0"
 dependencies = [
  "chamfer-cli",
+ "chamfer-media",
+ "chamfer-model",
+ "chamfer-ops",
+ "chamfer-render",
+ "chamfer-store",
  "chamfer-time",
  "chamfer-ui",
  "serde_json",

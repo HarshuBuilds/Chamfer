@@ -25,6 +25,8 @@ pub enum RenderError {
     ClipHasNoAsset { clip: ClipId },
     #[error("clip '{clip}' references unknown asset '{asset}'")]
     MissingAsset { clip: ClipId, asset: AssetId },
+    #[error("media file for asset '{asset}' is offline: {path}")]
+    MissingMedia { asset: AssetId, path: String },
     #[error(
         "transition '{transition}' at tick {at} needs clips ending and starting at the cut point"
     )]

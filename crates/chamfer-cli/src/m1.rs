@@ -6,6 +6,7 @@ use crate::{
 };
 use chamfer_compositor::effects::{is_known_kind, parse_effect};
 use chamfer_compositor::transitions::parse_transition;
+use chamfer_compositor::Renderer as CompositorRenderer;
 use chamfer_media::FfmpegBackend;
 use chamfer_model::{
     Caption, CaptionId, Effect, EffectId, Interpolation, Keyframe, KeyframeId, Params, Project,
@@ -149,6 +150,9 @@ pub struct RenderFrameArgs {
     /// Output PNG path.
     #[arg(short, long)]
     pub output: PathBuf,
+    /// Compositor preference: auto (GPU with CPU fallback), gpu, or cpu.
+    #[arg(long, value_parser = ["auto", "gpu", "cpu"])]
+    pub renderer: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -172,6 +176,9 @@ pub struct ContactSheetArgs {
     /// Thumbnail cell height in pixels (default keeps sequence aspect).
     #[arg(long)]
     pub cell_height: Option<u32>,
+    /// Compositor preference: auto (GPU with CPU fallback), gpu, or cpu.
+    #[arg(long, value_parser = ["auto", "gpu", "cpu"])]
+    pub renderer: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -195,6 +202,12 @@ pub struct ExportArgs {
     /// Keep the intermediate float WAV next to the output.
     #[arg(long)]
     pub keep_audio: bool,
+    /// H.264 encoder preference: auto (hardware if usable), hardware, or software.
+    #[arg(long, value_parser = ["auto", "hardware", "software"])]
+    pub encoder: Option<String>,
+    /// Compositor preference: auto (GPU with CPU fallback), gpu, or cpu.
+    #[arg(long, value_parser = ["auto", "gpu", "cpu"])]
+    pub renderer: Option<String>,
 }
 
 fn parse_param_pairs(pairs: &[String]) -> Result<Params, CliError> {
@@ -265,9 +278,24 @@ fn sequence_duration(project: &Project) -> Tick {
         .unwrap_or(Tick::ZERO)
 }
 
-fn open_frame_renderer() -> Result<FrameRenderer, CliError> {
+pub(crate) fn open_frame_renderer(preference: Option<&str>) -> Result<FrameRenderer, CliError> {
     let backend = FfmpegBackend::discover().map_err(chamfer_render::RenderError::Media)?;
-    Ok(FrameRenderer::new(Arc::new(backend), None))
+    let renderer = match preference.unwrap_or("auto") {
+        "auto" => CompositorRenderer::new(),
+        "cpu" => CompositorRenderer::new_cpu(),
+        "gpu" => CompositorRenderer::new_gpu()
+            .map_err(|err| CliError::Usage(format!("{err} (use --renderer cpu)")))?,
+        other => {
+            return Err(CliError::Usage(format!(
+                "unknown renderer '{other}' (expected auto, gpu, or cpu)"
+            )));
+        }
+    };
+    Ok(FrameRenderer::with_renderer(
+        Arc::new(backend),
+        None,
+        renderer,
+    ))
 }
 
 pub(crate) fn cmd_effect_add(args: EffectAddArgs, json_output: bool) -> Result<String, CliError> {
@@ -648,7 +676,8 @@ pub(crate) fn cmd_render_frame(
     let project = bundle.project().clone();
     let sequence = project.sequence().ok_or(CliError::NoSequence)?.clone();
     let time = parse_time(&args.time, sequence.frame_rate)?;
-    let mut renderer = open_frame_renderer()?;
+    let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
+    let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
     let (plan, frame) = renderer.render_at(&project, &sequence, time)?;
     save_png(&args.output, &frame)?;
     let bytes = fs::metadata(&args.output)
@@ -665,6 +694,7 @@ pub(crate) fn cmd_render_frame(
             "ops": plan.ops.len(),
             "captions": plan.captions.len(),
             "bytes": bytes,
+            "renderer": renderer_name,
         }));
     }
     Ok(format!(
@@ -706,7 +736,8 @@ pub(crate) fn cmd_contact_sheet(
         / u64::from(sequence.resolution.width.max(1)))
     .max(1) as u32;
     let cell_height = args.cell_height.unwrap_or(default_height);
-    let mut renderer = open_frame_renderer()?;
+    let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
+    let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
     let sheet = contact_sheet(
         &mut renderer,
         &project,
@@ -729,6 +760,7 @@ pub(crate) fn cmd_contact_sheet(
             "cells": times.len(),
             "times_ticks": times.iter().map(|t| t.get()).collect::<Vec<_>>(),
             "bytes": bytes,
+            "renderer": renderer_name,
         }));
     }
     Ok(format!(
@@ -760,6 +792,16 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
     } else {
         None
     };
+    let encoder = match args.encoder.as_deref() {
+        None | Some("auto") => chamfer_media::EncoderChoice::Auto,
+        Some("hardware") => chamfer_media::EncoderChoice::Hardware,
+        Some("software") => chamfer_media::EncoderChoice::Software,
+        Some(other) => {
+            return Err(CliError::Usage(format!(
+                "unknown encoder '{other}' (expected auto, hardware, or software)"
+            )));
+        }
+    };
     let settings = ExportSettings {
         output_path: args.output.clone(),
         crf: args.crf,
@@ -768,8 +810,11 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
         keep_audio_wav: args.keep_audio,
         target_lufs: None,
         true_peak_db: -1.0,
+        encoder,
+        ..ExportSettings::new(args.output.clone())
     };
-    let mut renderer = open_frame_renderer()?;
+    let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
+    let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
     let cancel = AtomicBool::new(false);
     let mut progress_events = 0usize;
     let mut last_bucket: Option<(ExportStage, u32)> = None;
@@ -819,10 +864,13 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
             "limiter_gain": result.limiter_gain,
             "audio_wav": result.audio_wav.as_ref().map(|p| p.display().to_string()),
             "progress_events": progress_events,
+            "renderer": renderer_name,
+            "qc_report": result.qc_report_path.display().to_string(),
+            "qc": result.qc.brief(),
         }));
     }
     Ok(format!(
-        "Exported {} ({}x{}, {}/{} fps, {} frames, {})\n  bytes: {}\n  audio peak: {:.2} dBFS (limiter gain {:.3})\n",
+        "Exported {} ({}x{}, {}/{} fps, {} frames, {})\n  bytes: {}\n  audio peak: {:.2} dBFS (limiter gain {:.3})\n  QC: {} ({} error(s), {} warning(s)) -> {}\n",
         result.output_path.display(),
         result.width,
         result.height,
@@ -832,6 +880,107 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
         format_time(result.duration_ticks, Some(frame_rate)),
         result.bytes,
         result.audio_peak_db,
-        result.limiter_gain
+        result.limiter_gain,
+        if result.qc.passed { "PASS" } else { "FAIL" },
+        result.qc.summary.errors,
+        result.qc.summary.warnings,
+        result.qc_report_path.display()
+    ))
+}
+
+#[derive(Debug, Args)]
+pub struct QcArgs {
+    pub bundle: PathBuf,
+    /// Verify this exported MP4 (stream, duration, and A/V drift checks).
+    #[arg(long)]
+    pub export: Option<PathBuf>,
+    /// Where to write the JSON report (defaults to `qc_report.json` next to
+    /// the export, or `<bundle>/logs/qc_report.json`).
+    #[arg(long)]
+    pub report: Option<PathBuf>,
+    /// Skip sampled-frame black/frozen checks.
+    #[arg(long)]
+    pub no_frames: bool,
+    /// Skip audio loudness/clipping/silence checks.
+    #[arg(long)]
+    pub no_audio: bool,
+    /// Integrated loudness target in LUFS.
+    #[arg(long)]
+    pub target_lufs: Option<f32>,
+    /// True-peak ceiling in dBTP.
+    #[arg(long)]
+    pub true_peak_db: Option<f32>,
+    /// Maximum number of sampled frames.
+    #[arg(long)]
+    pub max_frames: Option<u32>,
+    /// Return a non-zero exit code when QC reports blocking errors.
+    #[arg(long)]
+    pub fail_on_error: bool,
+    /// Compositor preference: auto (GPU with CPU fallback), gpu, or cpu.
+    #[arg(long, value_parser = ["auto", "gpu", "cpu"])]
+    pub renderer: Option<String>,
+}
+
+pub(crate) fn cmd_qc(args: QcArgs, json_output: bool) -> Result<String, CliError> {
+    let bundle = Bundle::open(&args.bundle)?;
+    let project = bundle.project().clone();
+    let sequence = project.sequence().cloned().ok_or(CliError::NoSequence)?;
+    let mut config = chamfer_render::QcConfig {
+        analyze_frames: !args.no_frames,
+        analyze_audio: !args.no_audio,
+        ..chamfer_render::QcConfig::default()
+    };
+    if let Some(max) = args.max_frames {
+        config.max_sampled_frames = max.max(1);
+    }
+    if let Some(target) = args.target_lufs {
+        config.target_lufs = Some(target);
+    }
+    if let Some(ceiling) = args.true_peak_db {
+        config.true_peak_ceiling_db = ceiling;
+    }
+    let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
+    let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
+    let report = chamfer_render::run_qc(
+        &mut renderer,
+        &project,
+        &sequence,
+        args.export.as_deref(),
+        &config,
+        None,
+    )?;
+    let report_path = args.report.unwrap_or_else(|| {
+        args.export.as_deref().map_or_else(
+            || bundle.path().join("logs/qc_report.json"),
+            chamfer_render::default_report_path,
+        )
+    });
+    chamfer_render::write_qc_report(&report_path, &report)?;
+    if args.fail_on_error && !report.passed {
+        return Err(CliError::Usage(format!(
+            "QC failed with {} error(s); report: {}",
+            report.summary.errors,
+            report_path.display()
+        )));
+    }
+    if json_output {
+        let mut value = serde_json::to_value(&report)?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "report_path".into(),
+                Value::String(report_path.display().to_string()),
+            );
+            object.insert(
+                "human_summary".into(),
+                Value::String(chamfer_render::human_summary(&report)),
+            );
+            object.insert("renderer".into(), Value::String(renderer_name.into()));
+        }
+        return json_text(&value);
+    }
+    Ok(format!(
+        "{}report: {}\n",
+        chamfer_render::human_summary(&report),
+        report_path.display()
     ))
 }

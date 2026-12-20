@@ -3,11 +3,17 @@
 
 use crate::error::RenderError;
 use crate::eval::eval;
+use crate::qc::{
+    default_report_path, evaluate_qc, frame_step, write_qc_report, ExportExpectation, FrameSample,
+    QcConfig, QcEvaluation, QcFinding, QcMetrics, QcReport, QcSummary, QC_SCHEMA_VERSION,
+};
 use crate::render::FrameRenderer;
 use chamfer_audio::{ticks_to_samples, AudioBuffer};
-use chamfer_media::{EncodeJob, Frame, PixelFormat};
+use chamfer_media::{EncodeJob, EncoderChoice, Frame, PixelFormat};
+use chamfer_model::TrackKind;
 use chamfer_model::{Project, Sequence};
 use chamfer_time::{FrameRate, Tick, TimeRange};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -28,6 +34,15 @@ pub struct ExportSettings {
     pub target_lufs: Option<f32>,
     /// True-peak ceiling in dBTP used when `target_lufs` is set.
     pub true_peak_db: f32,
+    /// Run QC on the export and write a `qc_report.json` report.
+    pub qc: bool,
+    /// Where to write the QC report (defaults to `qc_report.json` next to the
+    /// output file).
+    pub qc_report_path: Option<PathBuf>,
+    /// QC thresholds and toggles.
+    pub qc_config: QcConfig,
+    /// Hardware/software H.264 encoder preference.
+    pub encoder: EncoderChoice,
 }
 
 impl ExportSettings {
@@ -42,6 +57,10 @@ impl ExportSettings {
             keep_audio_wav: false,
             target_lufs: None,
             true_peak_db: -1.0,
+            qc: true,
+            qc_report_path: None,
+            qc_config: QcConfig::default(),
+            encoder: EncoderChoice::Auto,
         }
     }
 }
@@ -101,14 +120,68 @@ pub struct ExportResult {
     pub loudness_before_lufs: f32,
     /// Gain applied by loudness normalization in dB (0 when not requested).
     pub loudness_gain_db: f32,
+    /// QC report produced for the exported file.
+    pub qc: QcReport,
+    /// Path where the QC report JSON was written.
+    pub qc_report_path: PathBuf,
 }
 
 fn sibling_hidden(output: &Path, suffix: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let name = output
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("output.mp4");
-    output.with_file_name(format!(".{name}.{suffix}"))
+    output.with_file_name(format!(".{name}.{}-{seq}.{suffix}", std::process::id()))
+}
+
+/// Remove stale hidden temp files left by an export process killed mid-write
+/// (`.out.mp4.<pid>.*.tmp.*`). Returns how many files were removed.
+pub fn cleanup_stale_export_temps(output: &Path) -> usize {
+    let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return 0;
+    };
+    let file_name = output
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("output.mp4");
+    let prefix = format!(".{file_name}.");
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(&prefix)
+            && name.contains(".tmp.")
+            && entry.path().is_file()
+            && std::fs::remove_file(entry.path()).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Test-only crash injection for export: when
+/// `CHAMFER_TEST_CRASH_EXPORT_AT` names this point in a debug build, abort the
+/// process immediately to simulate a forced kill during export.
+fn export_crash_point(name: &str) {
+    #[cfg(debug_assertions)]
+    {
+        if let Ok(target) = std::env::var("CHAMFER_TEST_CRASH_EXPORT_AT") {
+            if target == name {
+                std::process::exit(137);
+            }
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = name;
+    }
 }
 
 fn render_frame(
@@ -188,6 +261,24 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Err(RenderError::Cancelled);
     }
+    // Offline media must fail clearly before any temp file or encoder starts.
+    for track in &sequence.tracks {
+        for clip in &track.clips {
+            let Some(asset_id) = &clip.asset_id else {
+                continue;
+            };
+            let Some(asset) = project.asset(asset_id) else {
+                continue;
+            };
+            let path = chamfer_audio::resolve_asset_path(&asset.path, renderer.base_dir());
+            if !path.is_file() {
+                return Err(RenderError::MissingMedia {
+                    asset: asset.id.clone(),
+                    path: path.display().to_string(),
+                });
+            }
+        }
+    }
 
     let output_path = settings.output_path.clone();
     if let Some(parent) = output_path.parent() {
@@ -195,6 +286,11 @@ where
             std::fs::create_dir_all(parent)?;
         }
     }
+    let _ = cleanup_stale_export_temps(&output_path);
+    // Encode to a hidden sibling temp file and atomically rename it onto the
+    // final output only after the complete file is written, so a forced kill
+    // mid-export never leaves a partial file at the output path.
+    let temp_output = sibling_hidden(&output_path, "output.tmp.mp4");
     let audio_path = if settings.keep_audio_wav {
         output_path.with_extension("wav")
     } else {
@@ -202,7 +298,7 @@ where
     };
     let chunk_paths: Vec<PathBuf> = match settings.chunk_frames {
         Some(size) if size > 0 && total_frames > size => (0..total_frames.div_ceil(size))
-            .map(|index| sibling_hidden(&output_path, &format!("chunk-{index:03}.mp4")))
+            .map(|index| sibling_hidden(&output_path, &format!("chunk-{index:03}.tmp.mp4")))
             .collect(),
         _ => Vec::new(),
     };
@@ -267,9 +363,12 @@ where
         );
         chamfer_audio::write_wav_f32(&audio_path, &audio_buffer)?;
         let audio_peak_db = chamfer_audio::peak_dbfs(&audio_buffer.samples);
+        export_crash_point("after_audio_mix");
 
         // 2. Frame loop + encode.
         let mut frames_done = 0u64;
+        let mut qc_samples: Vec<FrameSample> = Vec::new();
+        let qc_step = frame_step(total_frames, settings.qc_config.max_sampled_frames);
         let chunk_size = settings.chunk_frames.unwrap_or(0);
         if chunk_size > 0 && total_frames > chunk_size {
             for (chunk_index, chunk_path) in chunk_paths.iter().enumerate() {
@@ -283,6 +382,7 @@ where
                     range: None,
                     audio_wav: None,
                     crf: settings.crf,
+                    encoder: settings.encoder,
                     frames: Vec::new(),
                 };
                 let mut encoder = renderer.backend().open_encoder(&job)?;
@@ -295,8 +395,20 @@ where
                         .frame_rate
                         .frame_to_ticks(start_frame + local as i64)?;
                     let frame = render_frame(renderer, project, sequence, frame_time)?;
+                    if settings.qc && local % qc_step == 0 {
+                        qc_samples.push(FrameSample::from_rgba(
+                            (start_frame + local as i64) as u64,
+                            frame_time.get(),
+                            frame.width,
+                            frame.height,
+                            &frame.data,
+                        ));
+                    }
                     encoder.write_frame(&frame)?;
                     frames_done += 1;
+                    if frames_done == 1 {
+                        export_crash_point("mid_encode");
+                    }
                     on_progress(&ExportProgress {
                         stage: ExportStage::Video,
                         frames_done,
@@ -319,17 +431,18 @@ where
             renderer.backend().concat_segments(
                 &chunk_paths,
                 Some(audio_path.as_path()),
-                &output_path,
+                &temp_output,
             )?;
         } else {
             let job = EncodeJob {
-                output_path: output_path.clone(),
+                output_path: temp_output.clone(),
                 width,
                 height,
                 frame_rate: sequence.frame_rate,
                 range: None,
                 audio_wav: Some(audio_path.clone()),
                 crf: settings.crf,
+                encoder: settings.encoder,
                 frames: Vec::new(),
             };
             let mut encoder = renderer.backend().open_encoder(&job)?;
@@ -342,8 +455,20 @@ where
                     .frame_rate
                     .frame_to_ticks(start_frame + index as i64)?;
                 let frame = render_frame(renderer, project, sequence, frame_time)?;
+                if settings.qc && index % qc_step == 0 {
+                    qc_samples.push(FrameSample::from_rgba(
+                        (start_frame + index as i64) as u64,
+                        frame_time.get(),
+                        frame.width,
+                        frame.height,
+                        &frame.data,
+                    ));
+                }
                 encoder.write_frame(&frame)?;
                 frames_done += 1;
+                if frames_done == 1 {
+                    export_crash_point("mid_encode");
+                }
                 on_progress(&ExportProgress {
                     stage: ExportStage::Video,
                     frames_done,
@@ -363,11 +488,96 @@ where
             return Err(RenderError::Cancelled);
         }
 
+        // Atomically publish the completed export. If the process is killed
+        // before this rename, any previous output at `output_path` stays
+        // intact and the partial temp file is cleaned up on the next export.
+        export_crash_point("before_rename");
+        std::fs::rename(&temp_output, &output_path)?;
+        export_crash_point("after_rename");
         let bytes = std::fs::metadata(&output_path)?.len();
         let duration_ticks = sequence
             .frame_rate
             .frame_to_ticks(end_frame)?
             .saturating_sub(sequence.frame_rate.frame_to_ticks(start_frame)?);
+        // 3. Quality control on the exported file (writes qc_report.json).
+        let qc_report_path = settings
+            .qc_report_path
+            .clone()
+            .unwrap_or_else(|| default_report_path(&output_path));
+        let qc = if settings.qc {
+            let expects_audio = sequence
+                .tracks
+                .iter()
+                .any(|track| track.kind == TrackKind::Audio && !track.clips.is_empty());
+            let expected = ExportExpectation {
+                width,
+                height,
+                frame_rate: sequence.frame_rate,
+                duration_ticks,
+                expects_audio,
+            };
+            let mut extra_findings = Vec::new();
+            let probe = match renderer.backend().probe(&output_path) {
+                Ok(probe) => Some(probe),
+                Err(err) => {
+                    extra_findings.push(
+                        QcFinding::new(
+                            "export",
+                            "error",
+                            "export_probe_failed",
+                            format!(
+                                "cannot probe exported file '{}': {err}",
+                                output_path.display()
+                            ),
+                        )
+                        .detail("path", Value::String(output_path.display().to_string())),
+                    );
+                    None
+                }
+            };
+            let inputs = QcEvaluation {
+                frame_samples: if qc_samples.is_empty() {
+                    None
+                } else {
+                    Some(&qc_samples)
+                },
+                total_frames,
+                pcm: Some((
+                    audio_buffer.samples.as_slice(),
+                    audio_buffer.channels,
+                    audio_buffer.sample_rate,
+                )),
+                export: probe.as_ref().map(|probe| (probe, &expected)),
+            };
+            let mut report = evaluate_qc(
+                project,
+                Some(sequence),
+                renderer.base_dir(),
+                &settings.qc_config,
+                &inputs,
+            );
+            if !extra_findings.is_empty() {
+                report.findings.extend(extra_findings);
+                report.summary.checks_run.push("export".into());
+                report.finalize();
+            }
+            write_qc_report(&qc_report_path, &report)?;
+            report
+        } else {
+            QcReport {
+                schema_version: QC_SCHEMA_VERSION,
+                passed: true,
+                summary: QcSummary {
+                    errors: 0,
+                    warnings: 0,
+                    passed: true,
+                    checks_run: Vec::new(),
+                },
+                findings: Vec::new(),
+                metrics: QcMetrics::default(),
+                duration_ticks: duration_ticks.get(),
+            }
+        };
         let result = ExportResult {
             output_path: output_path.clone(),
             width,
@@ -387,6 +597,8 @@ where
             true_peak_db: final_loudness.true_peak_db,
             loudness_before_lufs,
             loudness_gain_db,
+            qc,
+            qc_report_path,
         };
         on_progress(&ExportProgress {
             stage: ExportStage::Done,
@@ -398,11 +610,11 @@ where
     })();
 
     if result.is_err() {
+        let _ = std::fs::remove_file(&temp_output);
         let _ = std::fs::remove_file(&audio_path);
         for chunk in &chunk_paths {
             let _ = std::fs::remove_file(chunk);
         }
-        let _ = std::fs::remove_file(&output_path);
     } else {
         for chunk in &chunk_paths {
             let _ = std::fs::remove_file(chunk);
