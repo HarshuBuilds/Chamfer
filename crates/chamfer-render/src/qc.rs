@@ -718,6 +718,26 @@ fn thumbnail_diff(a: &FrameSample, b: &FrameSample) -> f32 {
     total as f32 / a.thumbnail.len() as f32
 }
 
+fn thumbnail_peak_diff(a: &FrameSample, b: &FrameSample) -> f32 {
+    if a.thumbnail.is_empty() || a.thumbnail.len() != b.thumbnail.len() {
+        return (a.mean_luma - b.mean_luma).abs();
+    }
+    a.thumbnail
+        .iter()
+        .zip(b.thumbnail.iter())
+        .map(|(x, y)| x.abs_diff(*y))
+        .max()
+        .map_or(0.0, f32::from)
+}
+
+/// True when two sampled frames are near-identical. Both the average thumbnail
+/// difference (rejects global flicker/noise) and the peak cell difference
+/// (catches small moving elements such as a cursor or a thin line on a static
+/// background) must be within the configured threshold.
+fn frames_match(a: &FrameSample, b: &FrameSample, threshold: f32) -> bool {
+    thumbnail_diff(a, b) <= threshold && thumbnail_peak_diff(a, b) <= threshold
+}
+
 /// Frame checks over sampled frames (black and frozen runs).
 #[must_use]
 pub fn analyze_frames(
@@ -803,15 +823,22 @@ pub fn analyze_frames(
     // Frozen runs (consecutive sampled frames with near-zero difference).
     let mut index = 0usize;
     while index + 1 < ordered.len() {
-        if thumbnail_diff(ordered[index], ordered[index + 1]) > config.frozen_diff_threshold {
+        if !frames_match(
+            ordered[index],
+            ordered[index + 1],
+            config.frozen_diff_threshold,
+        ) {
             index += 1;
             continue;
         }
         let start_index = index;
         let mut last_index = index + 1;
         while last_index + 1 < ordered.len()
-            && thumbnail_diff(ordered[last_index], ordered[last_index + 1])
-                <= config.frozen_diff_threshold
+            && frames_match(
+                ordered[last_index],
+                ordered[last_index + 1],
+                config.frozen_diff_threshold,
+            )
         {
             last_index += 1;
         }

@@ -33,6 +33,12 @@ if (-not $Version) {
 }
 
 if (-not $SkipBuild) {
+    # Stamp the exact commit into the binary even if Cargo reuses cached
+    # build-script output.
+    $commit = (& git rev-parse --short=12 HEAD 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $commit) {
+        $env:CHAMFER_GIT_COMMIT = $commit.Trim()
+    }
     cargo build --release --locked -p chamfer -p chamferd
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }

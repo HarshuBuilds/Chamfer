@@ -446,6 +446,40 @@ fn qc_frame_checks_cover_black_and_frozen_runs() {
 }
 
 #[test]
+fn qc_frozen_check_detects_small_localized_change() {
+    let config = QcConfig {
+        frozen_min_duration_ticks: ms(50).get(),
+        frozen_error_duration_ticks: ms(50).get(),
+        ..QcConfig::default()
+    };
+    // Alternating frames differ in one thumbnail cell by 4/255. The mean
+    // thumbnail difference is 4/576 (< 1/255), so the average alone would
+    // falsely report the whole run as frozen; the peak-cell check catches the
+    // moving element.
+    let base = frame_sample(0, 60.0, 33);
+    let mut changed = frame_sample(1, 60.0, 33);
+    changed.thumbnail[0] = changed.thumbnail[0].saturating_add(4);
+    let mut samples = Vec::new();
+    for index in 0..8 {
+        let mut sample = if index % 2 == 0 {
+            base.clone()
+        } else {
+            changed.clone()
+        };
+        sample.frame_index = index;
+        sample.time_ticks = i64::try_from(index).unwrap_or(0) * secs(1).get() / 30;
+        samples.push(sample);
+    }
+    let (findings, metrics) =
+        chamfer_render::analyze_frames(&samples, secs(1).get() / 30, secs(1).get(), &config);
+    assert!(
+        metrics.frozen_ranges.is_empty(),
+        "localized change must not be reported frozen: {metrics:?}"
+    );
+    assert!(findings.iter().all(|f| f.code != "frozen_frames"));
+}
+
+#[test]
 fn qc_pcm_checks_clean_tone_and_clipping() {
     let config = QcConfig::default();
     let tone = sine_pcm(3.0, 0.25, 440.0);

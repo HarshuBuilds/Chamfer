@@ -6,6 +6,7 @@ use crate::{
 };
 use chamfer_compositor::effects::{is_known_kind, parse_effect};
 use chamfer_compositor::transitions::parse_transition;
+use chamfer_compositor::Renderer as CompositorRenderer;
 use chamfer_media::FfmpegBackend;
 use chamfer_model::{
     Caption, CaptionId, Effect, EffectId, Interpolation, Keyframe, KeyframeId, Params, Project,
@@ -149,6 +150,9 @@ pub struct RenderFrameArgs {
     /// Output PNG path.
     #[arg(short, long)]
     pub output: PathBuf,
+    /// Compositor preference: auto (GPU with CPU fallback), gpu, or cpu.
+    #[arg(long, value_parser = ["auto", "gpu", "cpu"])]
+    pub renderer: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -172,6 +176,9 @@ pub struct ContactSheetArgs {
     /// Thumbnail cell height in pixels (default keeps sequence aspect).
     #[arg(long)]
     pub cell_height: Option<u32>,
+    /// Compositor preference: auto (GPU with CPU fallback), gpu, or cpu.
+    #[arg(long, value_parser = ["auto", "gpu", "cpu"])]
+    pub renderer: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -198,6 +205,9 @@ pub struct ExportArgs {
     /// H.264 encoder preference: auto (hardware if usable), hardware, or software.
     #[arg(long, value_parser = ["auto", "hardware", "software"])]
     pub encoder: Option<String>,
+    /// Compositor preference: auto (GPU with CPU fallback), gpu, or cpu.
+    #[arg(long, value_parser = ["auto", "gpu", "cpu"])]
+    pub renderer: Option<String>,
 }
 
 fn parse_param_pairs(pairs: &[String]) -> Result<Params, CliError> {
@@ -268,9 +278,24 @@ fn sequence_duration(project: &Project) -> Tick {
         .unwrap_or(Tick::ZERO)
 }
 
-pub(crate) fn open_frame_renderer() -> Result<FrameRenderer, CliError> {
+pub(crate) fn open_frame_renderer(preference: Option<&str>) -> Result<FrameRenderer, CliError> {
     let backend = FfmpegBackend::discover().map_err(chamfer_render::RenderError::Media)?;
-    Ok(FrameRenderer::new(Arc::new(backend), None))
+    let renderer = match preference.unwrap_or("auto") {
+        "auto" => CompositorRenderer::new(),
+        "cpu" => CompositorRenderer::new_cpu(),
+        "gpu" => CompositorRenderer::new_gpu()
+            .map_err(|err| CliError::Usage(format!("{err} (use --renderer cpu)")))?,
+        other => {
+            return Err(CliError::Usage(format!(
+                "unknown renderer '{other}' (expected auto, gpu, or cpu)"
+            )));
+        }
+    };
+    Ok(FrameRenderer::with_renderer(
+        Arc::new(backend),
+        None,
+        renderer,
+    ))
 }
 
 pub(crate) fn cmd_effect_add(args: EffectAddArgs, json_output: bool) -> Result<String, CliError> {
@@ -651,7 +676,8 @@ pub(crate) fn cmd_render_frame(
     let project = bundle.project().clone();
     let sequence = project.sequence().ok_or(CliError::NoSequence)?.clone();
     let time = parse_time(&args.time, sequence.frame_rate)?;
-    let mut renderer = open_frame_renderer()?;
+    let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
+    let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
     let (plan, frame) = renderer.render_at(&project, &sequence, time)?;
     save_png(&args.output, &frame)?;
     let bytes = fs::metadata(&args.output)
@@ -668,6 +694,7 @@ pub(crate) fn cmd_render_frame(
             "ops": plan.ops.len(),
             "captions": plan.captions.len(),
             "bytes": bytes,
+            "renderer": renderer_name,
         }));
     }
     Ok(format!(
@@ -709,7 +736,8 @@ pub(crate) fn cmd_contact_sheet(
         / u64::from(sequence.resolution.width.max(1)))
     .max(1) as u32;
     let cell_height = args.cell_height.unwrap_or(default_height);
-    let mut renderer = open_frame_renderer()?;
+    let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
+    let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
     let sheet = contact_sheet(
         &mut renderer,
         &project,
@@ -732,6 +760,7 @@ pub(crate) fn cmd_contact_sheet(
             "cells": times.len(),
             "times_ticks": times.iter().map(|t| t.get()).collect::<Vec<_>>(),
             "bytes": bytes,
+            "renderer": renderer_name,
         }));
     }
     Ok(format!(
@@ -784,7 +813,8 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
         encoder,
         ..ExportSettings::new(args.output.clone())
     };
-    let mut renderer = open_frame_renderer()?;
+    let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
+    let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
     let cancel = AtomicBool::new(false);
     let mut progress_events = 0usize;
     let mut last_bucket: Option<(ExportStage, u32)> = None;
@@ -834,6 +864,7 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
             "limiter_gain": result.limiter_gain,
             "audio_wav": result.audio_wav.as_ref().map(|p| p.display().to_string()),
             "progress_events": progress_events,
+            "renderer": renderer_name,
             "qc_report": result.qc_report_path.display().to_string(),
             "qc": result.qc.brief(),
         }));
@@ -885,6 +916,9 @@ pub struct QcArgs {
     /// Return a non-zero exit code when QC reports blocking errors.
     #[arg(long)]
     pub fail_on_error: bool,
+    /// Compositor preference: auto (GPU with CPU fallback), gpu, or cpu.
+    #[arg(long, value_parser = ["auto", "gpu", "cpu"])]
+    pub renderer: Option<String>,
 }
 
 pub(crate) fn cmd_qc(args: QcArgs, json_output: bool) -> Result<String, CliError> {
@@ -905,7 +939,8 @@ pub(crate) fn cmd_qc(args: QcArgs, json_output: bool) -> Result<String, CliError
     if let Some(ceiling) = args.true_peak_db {
         config.true_peak_ceiling_db = ceiling;
     }
-    let mut renderer = open_frame_renderer()?;
+    let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
+    let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
     let report = chamfer_render::run_qc(
         &mut renderer,
         &project,
@@ -939,6 +974,7 @@ pub(crate) fn cmd_qc(args: QcArgs, json_output: bool) -> Result<String, CliError
                 "human_summary".into(),
                 Value::String(chamfer_render::human_summary(&report)),
             );
+            object.insert("renderer".into(), Value::String(renderer_name.into()));
         }
         return json_text(&value);
     }

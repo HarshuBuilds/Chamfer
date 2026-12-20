@@ -100,6 +100,6 @@ Regenerate them after intentional behavior changes with
 
 Defaults live in `QcConfig` (all fields are serializable and can be overridden
 through the `qc_report` tool arguments or CLI flags): black luma ≤ 20/255,
-frozen mean diff ≤ 1/255, silence ≤ −50 dBFS RMS over ≥ 2 s, clipping at 0.999,
+frozen thumbnail mean and peak-cell diff ≤ 1/255, silence ≤ −50 dBFS RMS over ≥ 2 s, clipping at 0.999,
 true-peak ceiling −1.0 dBTP, caption 25 cps / 42 chars, 5% safe margin, 100 ms
 A/V drift and duration tolerance, at most 120 sampled frames.
