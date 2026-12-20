@@ -2,6 +2,7 @@ use chamfer_cli::{try_execute_args, CliError};
 use chamfer_media::Sidecar;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::Command;
 
 fn run(args: &[&str]) -> Result<String, CliError> {
@@ -27,25 +28,36 @@ fn copyable_pair_runs(dir: &Path, scratch: &Path) -> bool {
     if !ffmpeg.is_file() || !ffprobe.is_file() {
         return false;
     }
-    let probe_dir = scratch.join("probe");
-    let _ = std::fs::remove_dir_all(&probe_dir);
-    if std::fs::create_dir_all(&probe_dir).is_err() {
-        return false;
-    }
-    let ffmpeg_dst = probe_dir.join(exe_name("ffmpeg"));
-    let ffprobe_dst = probe_dir.join(exe_name("ffprobe"));
-    if std::fs::copy(&ffmpeg, &ffmpeg_dst).is_err()
-        || std::fs::copy(&ffprobe, &ffprobe_dst).is_err()
+    #[cfg(windows)]
     {
-        return false;
+        let _ = scratch;
+        // Chocolatey shims are small launchers tied to their original location
+        // and break when copied; real Gyan FFmpeg executables are much larger.
+        std::fs::metadata(&ffmpeg).is_ok_and(|meta| meta.len() > 1_000_000)
+            && std::fs::metadata(&ffprobe).is_ok_and(|meta| meta.len() > 1_000_000)
     }
-    let runs = |path: &Path| {
-        Command::new(path)
-            .arg("-version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-    };
-    runs(&ffmpeg_dst) && runs(&ffprobe_dst)
+    #[cfg(not(windows))]
+    {
+        let probe_dir = scratch.join("probe");
+        let _ = std::fs::remove_dir_all(&probe_dir);
+        if std::fs::create_dir_all(&probe_dir).is_err() {
+            return false;
+        }
+        let ffmpeg_dst = probe_dir.join(exe_name("ffmpeg"));
+        let ffprobe_dst = probe_dir.join(exe_name("ffprobe"));
+        if std::fs::copy(&ffmpeg, &ffmpeg_dst).is_err()
+            || std::fs::copy(&ffprobe, &ffprobe_dst).is_err()
+        {
+            return false;
+        }
+        let runs = |path: &Path| {
+            Command::new(path)
+                .arg("-version")
+                .output()
+                .is_ok_and(|output| output.status.success())
+        };
+        runs(&ffmpeg_dst) && runs(&ffprobe_dst)
+    }
 }
 
 fn find_copyable_source_dir(sidecar: &Sidecar, scratch: &Path) -> PathBuf {
@@ -59,23 +71,21 @@ fn find_copyable_source_dir(sidecar: &Sidecar, scratch: &Path) -> PathBuf {
     let mut roots: Vec<PathBuf> = Vec::new();
     for path in [&sidecar.ffmpeg, &sidecar.ffprobe] {
         for ancestor in path.ancestors().skip(1).take(3) {
-            if !roots.iter().any(|root| root == ancestor) {
-                roots.push(ancestor.to_path_buf());
+            let mut candidates = vec![
+                ancestor.join("lib").join("ffmpeg").join("tools"),
+                ancestor.join("lib").join("ffmpeg"),
+            ];
+            candidates.push(ancestor.to_path_buf());
+            for candidate in candidates {
+                if candidate.is_dir() && !roots.iter().any(|root| root == &candidate) {
+                    roots.push(candidate);
+                }
             }
         }
     }
-    let mut seen = 0usize;
     for root in roots {
-        let lib = root.join("lib");
-        let starts = if lib.is_dir() {
-            vec![lib, root]
-        } else {
-            vec![root]
-        };
-        let mut stack = starts
-            .into_iter()
-            .map(|dir| (dir, 0usize))
-            .collect::<Vec<_>>();
+        let mut stack = vec![(root, 0usize)];
+        let mut seen = 0usize;
         while let Some((dir, depth)) = stack.pop() {
             if copyable_pair_runs(&dir, scratch) {
                 return dir;
