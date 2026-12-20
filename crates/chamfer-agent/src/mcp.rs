@@ -46,6 +46,30 @@ pub const TOOL_NAMES: &[&str] = &[
     "job_status",
     "job_cancel",
     "recipe_run",
+    "branch_create",
+    "branch_list",
+    "branch_get",
+    "branch_apply",
+    "branch_diff",
+    "branch_merge",
+    "branch_discard",
+    "branch_render",
+    "lock_acquire",
+    "lock_renew",
+    "lock_release",
+    "lock_list",
+    "keyframe_curve_get",
+    "keyframe_set",
+    "scopes_get",
+    "lut_list",
+    "lut_register",
+    "lut_delete",
+    "plugin_list",
+    "skill_export",
+    "skill_list",
+    "visual_index",
+    "visual_search",
+    "subject_track",
 ];
 
 fn empty_schema() -> Value {
@@ -396,6 +420,224 @@ pub fn tool_descriptors() -> Vec<Value> {
             },
             "required": ["recipe"]
         }),
+    );
+    push(
+        "branch_create",
+        "Fork a named branch from the current project revision.",
+        json!({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "base_revision": {"type": "integer"}
+            },
+            "required": ["name"]
+        }),
+    );
+    push(
+        "branch_list",
+        "List branches with revision and batch counts.",
+        empty_schema(),
+    );
+    push(
+        "branch_get",
+        "Get one branch summary, optionally with its full project snapshot.",
+        json!({
+            "type": "object",
+            "properties": {
+                "branch": {"type": "string"},
+                "include_project": {"type": "boolean"}
+            },
+            "required": ["branch"]
+        }),
+    );
+    push(
+        "branch_apply",
+        "Apply a typed op batch on a branch without touching the main line.",
+        json!({
+            "type": "object",
+            "properties": {
+                "branch": {"type": "string"},
+                "ops": {"type": "array", "items": {"type": "object"}},
+                "base_revision": {"type": "integer"},
+                "intent": {"type": "string"}
+            },
+            "required": ["branch", "ops"]
+        }),
+    );
+    push(
+        "branch_diff",
+        "Structural diff between a branch project and the main project.",
+        json!({
+            "type": "object",
+            "properties": {"branch": {"type": "string"}},
+            "required": ["branch"]
+        }),
+    );
+    push(
+        "branch_merge",
+        "Merge or cherry-pick branch batches onto the main line through the op bus; supports dry_run.",
+        json!({
+            "type": "object",
+            "properties": {
+                "branch": {"type": "string"},
+                "mode": {"type": "string", "enum": ["merge", "cherry_pick"]},
+                "batches": {"type": "array"},
+                "base_revision": {"type": "integer"},
+                "dry_run": {"type": "boolean"},
+                "intent": {"type": "string"}
+            },
+            "required": ["branch"]
+        }),
+    );
+    push(
+        "branch_discard",
+        "Discard a branch and its stored batches.",
+        json!({
+            "type": "object",
+            "properties": {"branch": {"type": "string"}},
+            "required": ["branch"]
+        }),
+    );
+    push(
+        "branch_render",
+        "Queue an MP4 export of a branch snapshot as a render job while main stays editable.",
+        json!({
+            "type": "object",
+            "properties": {
+                "branch": {"type": "string"},
+                "output": {"type": "string"},
+                "crf": {"type": "integer"},
+                "start_ticks": {"type": "integer"},
+                "end_ticks": {"type": "integer"},
+                "qc": {"type": "boolean"}
+            },
+            "required": ["branch", "output"]
+        }),
+    );
+    push(
+        "lock_acquire",
+        "Acquire or renew time-limited leases on project, tracks, or clips.",
+        json!({
+            "type": "object",
+            "properties": {
+                "resources": {"type": "array", "items": {"type": "string"}},
+                "tracks": {"type": "array", "items": {"type": "string"}},
+                "clips": {"type": "array", "items": {"type": "string"}},
+                "project": {"type": "boolean"},
+                "ttl_ms": {"type": "integer"},
+                "note": {"type": "string"}
+            }
+        }),
+    );
+    push(
+        "lock_renew",
+        "Renew leases owned by the calling actor.",
+        json!({
+            "type": "object",
+            "properties": {
+                "resources": {"type": "array", "items": {"type": "string"}},
+                "tracks": {"type": "array", "items": {"type": "string"}},
+                "clips": {"type": "array", "items": {"type": "string"}},
+                "ttl_ms": {"type": "integer"}
+            }
+        }),
+    );
+    push(
+        "lock_release",
+        "Release the calling actor's leases (all, or selected resources).",
+        json!({
+            "type": "object",
+            "properties": {
+                "resources": {"type": "array", "items": {"type": "string"}},
+                "tracks": {"type": "array", "items": {"type": "string"}},
+                "clips": {"type": "array", "items": {"type": "string"}}
+            }
+        }),
+    );
+    push("lock_list", "List active leases.", empty_schema());
+    push(
+        "keyframe_curve_get",
+        "Keyframes plus sampled curve points and bezier presets for a clip property.",
+        json!({
+            "type": "object",
+            "properties": {
+                "clip_id": {"type": "string"},
+                "property": {"type": "string"},
+                "samples": {"type": "integer"}
+            },
+            "required": ["clip_id"]
+        }),
+    );
+    push(
+        "keyframe_set",
+        "Update a keyframe value, time, interpolation, or bezier handles via UpdateKeyframe.",
+        json!({
+            "type": "object",
+            "properties": {
+                "clip_id": {"type": "string"},
+                "keyframe_id": {"type": "string"},
+                "value": {"type": "number"},
+                "time_ticks": {"type": "integer"},
+                "interpolation": {"type": "string", "enum": ["linear", "hold", "ease", "bezier"]},
+                "bezier": {"type": "array", "items": {"type": "number"}},
+                "base_revision": {"type": "integer"}
+            },
+            "required": ["clip_id", "keyframe_id"]
+        }),
+    );
+    push(
+        "scopes_get",
+        "Render one frame and return histogram, waveform, and vectorscope scopes.",
+        json!({
+            "type": "object",
+            "properties": {"time_ticks": {"type": "integer"}},
+            "required": ["time_ticks"]
+        }),
+    );
+    push(
+        "lut_list",
+        "List managed .cube LUTs under the bundle.",
+        empty_schema(),
+    );
+    push(
+        "lut_register",
+        "Validate and register a named .cube LUT from content or a file path.",
+        json!({"type": "object", "properties": {"name": {"type": "string"}, "content": {"type": "string"}, "path": {"type": "string"}}, "required": ["name"]}),
+    );
+    push(
+        "lut_delete",
+        "Delete a managed LUT by name.",
+        json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}),
+    );
+    push(
+        "plugin_list",
+        "List loaded plugins and registered effect kinds.",
+        empty_schema(),
+    );
+    push(
+        "skill_export",
+        "Export a shareable skill/template package into the bundle's skills folder.",
+        json!({"type": "object", "properties": {"name": {"type": "string"}, "version": {"type": "string"}, "description": {"type": "string"}, "prompt": {"type": "string"}, "recipes": {"type": "array", "items": {"type": "string"}}, "tags": {"type": "array", "items": {"type": "string"}}}, "required": ["name"]}),
+    );
+    push(
+        "skill_list",
+        "List skill/template packages stored in the bundle.",
+        empty_schema(),
+    );
+    push(
+        "visual_index",
+        "Sample timeline frames, compute deterministic embeddings, and store them for visual search.",
+        json!({"type": "object", "properties": {"asset_id": {"type": "string"}, "label": {"type": "string"}, "samples": {"type": "integer"}, "replace": {"type": "boolean"}}}),
+    );
+    push(
+        "visual_search",
+        "Rank stored shot embeddings by visual similarity to a timeline frame or stored vector.",
+        json!({"type": "object", "properties": {"time_ticks": {"type": "integer"}, "source": {"type": "string", "enum": ["timeline", "stored"]}, "query_asset_id": {"type": "string"}, "limit": {"type": "integer"}}}),
+    );
+    push(
+        "subject_track",
+        "Estimate per-frame subject focus and optionally store subject hints for vertical-reframe.",
+        json!({"type": "object", "properties": {"asset_id": {"type": "string"}, "samples": {"type": "integer"}, "store": {"type": "boolean"}}}),
     );
     tools
 }

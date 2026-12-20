@@ -5,8 +5,8 @@
 //! atomic, attributed, and undoable.
 
 use chamfer_model::{
-    AssetId, Caption, CaptionId, Clip, ClipId, Effect, EffectId, Keyframe, KeyframeId, Params,
-    Project, TrackId, TrackKind,
+    AssetId, Caption, CaptionId, Clip, ClipId, Effect, EffectId, Interpolation, Keyframe,
+    KeyframeId, Params, Project, TrackId, TrackKind,
 };
 use chamfer_ops::{Op, OverlapPolicy};
 use chamfer_time::{Tick, TimeRange, TICKS_PER_SECOND};
@@ -533,6 +533,65 @@ pub fn default_effect_params(kind: &str) -> Params {
             &mut params,
             &[("fade_in", json!(0.0)), ("fade_out", json!(0.0))],
         ),
+        "hue_saturation" => insert(
+            &mut params,
+            &[("hue", json!(0.0)), ("saturation", json!(1.0))],
+        ),
+        "color_wheels" => insert(
+            &mut params,
+            &[
+                ("lift", json!([0.0, 0.0, 0.0])),
+                ("gamma", json!([1.0, 1.0, 1.0])),
+                ("gain", json!([1.0, 1.0, 1.0])),
+            ],
+        ),
+        "rgb_curves" => insert(
+            &mut params,
+            &[
+                ("r", json!([0.0, 0.25, 0.5, 0.75, 1.0])),
+                ("g", json!([0.0, 0.25, 0.5, 0.75, 1.0])),
+                ("b", json!([0.0, 0.25, 0.5, 0.75, 1.0])),
+            ],
+        ),
+        "tint" => insert(
+            &mut params,
+            &[("color", json!("#ff8040")), ("amount", json!(1.0))],
+        ),
+        "audio.eq" => insert(
+            &mut params,
+            &[
+                ("frequency", json!(1000.0)),
+                ("gain_db", json!(0.0)),
+                ("q", json!(0.707)),
+                ("mode", json!("peaking")),
+            ],
+        ),
+        "audio.compressor" => insert(
+            &mut params,
+            &[
+                ("threshold_db", json!(-18.0)),
+                ("ratio", json!(4.0)),
+                ("attack_ms", json!(10.0)),
+                ("release_ms", json!(120.0)),
+                ("makeup_db", json!(0.0)),
+            ],
+        ),
+        "audio.noise_reduction" => insert(
+            &mut params,
+            &[("threshold_db", json!(-50.0)), ("floor_db", json!(-18.0))],
+        ),
+        "audio.duck" => insert(
+            &mut params,
+            &[
+                ("sidechain_track", json!("A1")),
+                ("threshold_db", json!(-24.0)),
+                ("ratio", json!(4.0)),
+                ("attack_ms", json!(20.0)),
+                ("release_ms", json!(200.0)),
+                ("lookahead_ms", json!(0.0)),
+                ("highpass_hz", json!(80.0)),
+            ],
+        ),
         _ => {}
     }
     params
@@ -548,8 +607,16 @@ pub const INSPECTOR_EFFECT_KINDS: &[&str] = &[
     "sharpen",
     "vignette",
     "grain",
+    "hue_saturation",
+    "color_wheels",
+    "rgb_curves",
+    "tint",
     "audio.gain",
     "audio.fades",
+    "audio.eq",
+    "audio.compressor",
+    "audio.noise_reduction",
+    "audio.duck",
 ];
 
 fn next_effect_id(clip: &Clip) -> EffectId {
@@ -710,6 +777,50 @@ pub fn remove_keyframe_ops(
         track_id: track.id.clone(),
         clip_id: clip.id.clone(),
         keyframe_id: keyframe_id.clone(),
+    }]
+}
+
+/// Update a keyframe's value, time, interpolation, or bezier handles through
+/// the typed `UpdateKeyframe` op (used by the curve editor).
+#[must_use]
+pub fn update_keyframe_ops(
+    project: &Project,
+    clip_id: &ClipId,
+    keyframe_id: &KeyframeId,
+    value: f64,
+    local_time: Tick,
+    interpolation: &str,
+    bezier: Option<[f64; 4]>,
+) -> Vec<Op> {
+    let Some((track, clip)) = project.find_clip(clip_id) else {
+        return Vec::new();
+    };
+    if !clip
+        .keyframes
+        .iter()
+        .any(|keyframe| &keyframe.id == keyframe_id)
+    {
+        return Vec::new();
+    }
+    let interpolation = match interpolation.trim().to_ascii_lowercase().as_str() {
+        "hold" | "step" => Interpolation::Hold,
+        "ease" | "ease_in_out" => Interpolation::Ease,
+        "bezier" => Interpolation::Bezier,
+        _ => Interpolation::Linear,
+    };
+    let clamped_time = local_time.clamp(Tick::ZERO, clip.duration);
+    vec![Op::UpdateKeyframe {
+        track_id: track.id.clone(),
+        clip_id: clip.id.clone(),
+        keyframe_id: keyframe_id.clone(),
+        value,
+        time: clamped_time,
+        interpolation,
+        bezier: if interpolation == Interpolation::Bezier {
+            bezier
+        } else {
+            None
+        },
     }]
 }
 

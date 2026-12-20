@@ -6,10 +6,12 @@
 //! frames plus a float WAV to FFmpeg, reports progress, supports cancel, and
 //! can split video into concatenated chunks (M1-11).
 
+pub mod curve;
 pub mod error;
 pub mod eval;
 pub mod export;
 pub mod image;
+pub mod luts;
 pub mod qc;
 pub mod render;
 

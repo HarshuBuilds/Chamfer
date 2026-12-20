@@ -79,6 +79,7 @@ fn add_asset(session: &Arc<ProjectSession>, a: &ActorConfig, asset: Asset) -> u6
     .revision
 }
 
+// Test helper: each argument mirrors one field of the add_clip op.
 #[allow(clippy::too_many_arguments)]
 fn add_clip(
     session: &Arc<ProjectSession>,

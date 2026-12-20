@@ -19,6 +19,10 @@
 //! snapshot) is replayed, so a kill at any point during save loses zero
 //! committed batches.
 
+pub mod branches;
+
+pub use branches::{diff_projects, Branch, BranchBatch, BranchStore, BranchSummary, ProjectDiff};
+
 use chamfer_model::{ModelError, Project};
 use chamfer_ops::{ActionKind, Engine, HistoryEntry, OpBatch, OpError, Receipt};
 use serde::de::DeserializeOwned;

@@ -16,6 +16,9 @@ const KIND_LUT: u32 = 7;
 const KIND_COMPOSITE: u32 = 8;
 const KIND_PRESENT: u32 = 9;
 const KIND_TRANSITION: u32 = 10;
+const KIND_HUE_SAT: u32 = 11;
+const KIND_WHEELS: u32 = 12;
+const KIND_TINT: u32 = 13;
 
 const SHADER: &str = r#"
 struct Uniforms {
@@ -231,6 +234,39 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let y0 = mix(x00, x10, frac.y);
         let y1 = mix(x01, x11, frac.y);
         let rgb = clamp(mix(y0, y1, frac.z), vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(rgb, src.a);
+    }
+
+    if (kind == 11u) {
+        let src = textureSampleLevel(t0, samp, uvw, 0.0);
+        let luma = dot(src.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let saturated = mix(vec3<f32>(luma), src.rgb, u.p0.y);
+        let angle = u.p0.x * 0.017453292519943295;
+        let c = cos(angle);
+        let s = sin(angle);
+        let m = mat3x3<f32>(
+            vec3<f32>(0.213 + c * 0.787 - s * 0.213, 0.213 - c * 0.213 + s * 0.143, 0.213 - c * 0.213 - s * 0.787),
+            vec3<f32>(0.715 - c * 0.715 - s * 0.715, 0.715 + c * 0.285 + s * 0.140, 0.715 - c * 0.715 + s * 0.715),
+            vec3<f32>(0.072 - c * 0.072 + s * 0.928, 0.072 - c * 0.072 - s * 0.283, 0.072 + c * 0.928 + s * 0.072),
+        );
+        let rgb = clamp(m * saturated, vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(rgb, src.a);
+    }
+
+    if (kind == 12u) {
+        let src = textureSampleLevel(t0, samp, uvw, 0.0);
+        let lift = u.p0.xyz;
+        let gamma = max(u.p1.xyz, vec3<f32>(0.1));
+        let gain = u.p2.xyz;
+        var rgb = src.rgb * gain + lift;
+        rgb = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(1.0) / gamma);
+        return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), src.a);
+    }
+
+    if (kind == 13u) {
+        let src = textureSampleLevel(t0, samp, uvw, 0.0);
+        let factor = vec3<f32>(1.0) + (u.p0.xyz - vec3<f32>(1.0)) * u.p0.w;
+        let rgb = clamp(src.rgb * factor, vec3<f32>(0.0), vec3<f32>(1.0));
         return vec4<f32>(rgb, src.a);
     }
 
@@ -912,6 +948,50 @@ impl GpuRenderer {
                 );
                 std::mem::swap(cur, tmp);
             }
+            ResolvedEffect::ColorWheels { lift, gamma, gain } => {
+                let mut uniforms = Uniforms::new(width, height, KIND_WHEELS);
+                uniforms.p0 = [lift[0], lift[1], lift[2], 0.0];
+                uniforms.p1 = [gamma[0], gamma[1], gamma[2], 0.0];
+                uniforms.p2 = [gain[0], gain[1], gain[2], 0.0];
+                self.run_pass(
+                    false,
+                    &tmp.view,
+                    &mut uniforms,
+                    &cur.view,
+                    &self.dummy_2d.view,
+                    &self.dummy_3d,
+                );
+                std::mem::swap(cur, tmp);
+            }
+            ResolvedEffect::HueSaturation {
+                hue_degrees,
+                saturation,
+            } => {
+                let mut uniforms = Uniforms::new(width, height, KIND_HUE_SAT);
+                uniforms.p0 = [*hue_degrees, *saturation, 0.0, 0.0];
+                self.run_pass(
+                    false,
+                    &tmp.view,
+                    &mut uniforms,
+                    &cur.view,
+                    &self.dummy_2d.view,
+                    &self.dummy_3d,
+                );
+                std::mem::swap(cur, tmp);
+            }
+            ResolvedEffect::Tint { color, amount } => {
+                let mut uniforms = Uniforms::new(width, height, KIND_TINT);
+                uniforms.p0 = [color[0], color[1], color[2], *amount];
+                self.run_pass(
+                    false,
+                    &tmp.view,
+                    &mut uniforms,
+                    &cur.view,
+                    &self.dummy_2d.view,
+                    &self.dummy_3d,
+                );
+                std::mem::swap(cur, tmp);
+            }
         }
     }
 
@@ -1021,6 +1101,7 @@ impl GpuRenderer {
         self.queue.submit(Some(encoder.finish()));
     }
 
+    // Render-pass dispatch needs the full pipeline state in one call.
     #[allow(clippy::too_many_arguments)]
     fn run_pass(
         &self,

@@ -7,7 +7,7 @@ use crate::editing::{
     self, add_caption_ops, add_effect_ops, add_keyframe_ops, add_media_clip_ops, delete_ops,
     remove_caption_ops, remove_effect_ops, remove_keyframe_ops, set_effect_param_ops,
     set_effect_params_ops, split_ops, track_audio_ops, track_enabled_ops, trim_ops,
-    update_caption_ops, TrimEdge,
+    update_caption_ops, update_keyframe_ops, TrimEdge,
 };
 use crate::error::UiError;
 use crate::preview::{timed_render, upload_frame, PreviewRenderer, PreviewState};
@@ -48,6 +48,12 @@ pub struct InspectorState {
     pub keyframe_property: String,
     pub keyframe_time_seconds: f64,
     pub keyframe_value: f64,
+    /// Keyframe selected in the curve editor, if any.
+    pub selected_keyframe: Option<KeyframeId>,
+    /// Edit buffer for the selected keyframe's interpolation.
+    pub edit_interpolation: String,
+    /// Edit buffer for the selected keyframe's bezier handles `[x1, y1, x2, y2]`.
+    pub edit_bezier: [f64; 4],
     pub active_tab: InspectorTab,
 }
 
@@ -65,6 +71,9 @@ impl Default for InspectorState {
             keyframe_property: "opacity".to_owned(),
             keyframe_time_seconds: 0.0,
             keyframe_value: 1.0,
+            selected_keyframe: None,
+            edit_interpolation: "linear".to_owned(),
+            edit_bezier: [0.25, 0.1, 0.25, 1.0],
             active_tab: InspectorTab::Effects,
         }
     }
@@ -884,6 +893,29 @@ impl ChamferApp {
     pub fn remove_keyframe(&mut self, clip_id: &ClipId, keyframe_id: &KeyframeId) -> bool {
         let ops = remove_keyframe_ops(&self.doc.project, clip_id, keyframe_id);
         self.submit("remove keyframe", ops)
+    }
+
+    /// Update a keyframe from the curve editor (value, time, interpolation,
+    /// bezier handles).
+    pub fn update_keyframe(
+        &mut self,
+        clip_id: &ClipId,
+        keyframe_id: &KeyframeId,
+        value: f64,
+        local_time: Tick,
+        interpolation: &str,
+        bezier: [f64; 4],
+    ) -> bool {
+        let ops = update_keyframe_ops(
+            &self.doc.project,
+            clip_id,
+            keyframe_id,
+            value,
+            local_time,
+            interpolation,
+            Some(bezier),
+        );
+        self.submit("edit keyframe curve", ops)
     }
 
     pub fn add_caption(&mut self, text: &str, start: Tick, end: Tick) -> bool {

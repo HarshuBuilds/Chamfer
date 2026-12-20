@@ -6,10 +6,15 @@
 //! Per-track buses are kept separate before summing so later milestones can
 //! duck a music bus with a dialogue sidechain.
 
+pub mod dsp;
 pub mod error;
 pub mod loudness;
 pub mod wav;
 
+pub use dsp::{
+    apply_compressor, apply_eq, apply_noise_reduction, CompressorParams, EqMode, EqParams,
+    NoiseReductionParams,
+};
 pub use error::AudioError;
 pub use loudness::{
     integrated_lufs, measure as measure_loudness, normalize as normalize_loudness, true_peak_dbfs,
@@ -162,6 +167,9 @@ enum ParsedAudioEffect {
     Pan(f32),
     FadeIn(f32),
     FadeOut(f32),
+    Eq(dsp::EqParams),
+    Compressor(dsp::CompressorParams),
+    NoiseReduction(dsp::NoiseReductionParams),
 }
 
 /// True when `kind` is an audio-domain effect kind handled by this crate.
@@ -175,6 +183,10 @@ pub fn is_audio_effect_kind(kind: &str) -> bool {
             | "audio.fade_in"
             | "audio.fade_out"
             | "audio.duck"
+            | "audio.eq"
+            | "audio.compressor"
+            | "audio.noise_reduction"
+            | "audio.gate"
     )
 }
 
@@ -186,6 +198,10 @@ pub struct DuckParams {
     pub duck_db: f32,
     pub attack_ms: f32,
     pub release_ms: f32,
+    /// Sidechain lookahead in milliseconds (peak hold before ducking).
+    pub lookahead_ms: f32,
+    /// Optional one-pole highpass on the sidechain (0 = off), in Hz.
+    pub highpass_hz: f32,
 }
 
 impl Default for DuckParams {
@@ -195,6 +211,8 @@ impl Default for DuckParams {
             duck_db: -12.0,
             attack_ms: 40.0,
             release_ms: 250.0,
+            lookahead_ms: 0.0,
+            highpass_hz: 0.0,
         }
     }
 }
@@ -222,6 +240,12 @@ fn parse_duck(effect: &Effect) -> Option<DuckParams> {
     }
     if let Ok(Some(value)) = number_param(&effect.params, "release_ms") {
         params.release_ms = value.max(1.0);
+    }
+    if let Ok(Some(value)) = number_param(&effect.params, "lookahead_ms") {
+        params.lookahead_ms = value.clamp(0.0, 500.0);
+    }
+    if let Ok(Some(value)) = number_param(&effect.params, "highpass_hz") {
+        params.highpass_hz = value.clamp(0.0, 8000.0);
     }
     Some(params)
 }
@@ -262,6 +286,37 @@ fn apply_bus_ducking(buses: &mut [TrackBus], configs: &[Option<DuckParams>]) {
             for frame in 0..other_frames {
                 let peak = samples[frame * 2].abs().max(samples[frame * 2 + 1].abs());
                 if peak > sidechain[frame] {
+                    sidechain[frame] = peak;
+                }
+            }
+        }
+        // Richer ducking (M6-05): optional sidechain highpass and lookahead.
+        if config.highpass_hz > 0.0 {
+            let rc = 1.0 / (2.0 * std::f32::consts::PI * config.highpass_hz);
+            let dt = 1.0 / sample_rate;
+            let alpha = rc / (rc + dt);
+            let mut prev_x = 0.0f32;
+            let mut prev_y = 0.0f32;
+            for value in &mut sidechain {
+                let x = *value;
+                prev_y = alpha * (prev_y + x - prev_x);
+                prev_x = x;
+                *value = prev_y.abs();
+            }
+        }
+        if config.lookahead_ms > 0.0 {
+            let lookahead = ((config.lookahead_ms / 1000.0 * sample_rate).round() as usize)
+                .min(frames.saturating_sub(1));
+            if lookahead > 0 {
+                let original = sidechain.clone();
+                for frame in 0..frames {
+                    let end = (frame + lookahead).min(frames - 1);
+                    let mut peak = 0.0f32;
+                    for value in &original[frame..=end] {
+                        if *value > peak {
+                            peak = *value;
+                        }
+                    }
                     sidechain[frame] = peak;
                 }
             }
@@ -377,6 +432,77 @@ fn parse_audio_effect(effect: &Effect) -> Result<Option<ParsedAudioEffect>, Audi
         }
         // Ducking needs the other buses and is applied after bus mixing.
         "audio.duck" => return Ok(None),
+        "audio.eq" => {
+            let mut eq = dsp::EqParams::default();
+            if let Some(mode) = params.get("mode").and_then(Value::as_str) {
+                eq.mode = match mode.trim().to_ascii_lowercase().as_str() {
+                    "peak" | "peaking" | "bell" => dsp::EqMode::Peak,
+                    "lowpass" | "low_pass" | "lp" => dsp::EqMode::LowPass,
+                    "highpass" | "high_pass" | "hp" => dsp::EqMode::HighPass,
+                    "lowshelf" | "low_shelf" => dsp::EqMode::LowShelf,
+                    "highshelf" | "high_shelf" => dsp::EqMode::HighShelf,
+                    other => {
+                        return Err(AudioError::InvalidParams {
+                            kind: kind.into(),
+                            message: format!("unknown eq mode '{other}'"),
+                        })
+                    }
+                };
+            }
+            if let Some(value) =
+                number_param(params, "frequency")?.or(number_param(params, "freq")?)
+            {
+                eq.frequency = value;
+            }
+            if let Some(value) = number_param(params, "gain_db")?.or(number_param(params, "gain")?)
+            {
+                eq.gain_db = value;
+            }
+            if let Some(value) = number_param(params, "q")? {
+                eq.q = value;
+            }
+            ParsedAudioEffect::Eq(eq)
+        }
+        "audio.compressor" => {
+            let mut comp = dsp::CompressorParams::default();
+            if let Some(value) = number_param(params, "threshold_db")? {
+                comp.threshold_db = value;
+            }
+            if let Some(value) = number_param(params, "ratio")? {
+                comp.ratio = value.max(1.0);
+            }
+            if let Some(value) = number_param(params, "attack_ms")? {
+                comp.attack_ms = value.max(0.1);
+            }
+            if let Some(value) = number_param(params, "release_ms")? {
+                comp.release_ms = value.max(0.1);
+            }
+            if let Some(value) = number_param(params, "makeup_db")? {
+                comp.makeup_db = value.clamp(-24.0, 24.0);
+            }
+            if let Some(value) = number_param(params, "knee_db")? {
+                comp.knee_db = value.max(0.0);
+            }
+            ParsedAudioEffect::Compressor(comp)
+        }
+        "audio.noise_reduction" | "audio.gate" => {
+            let mut nr = dsp::NoiseReductionParams::default();
+            if let Some(value) = number_param(params, "threshold_db")? {
+                nr.threshold_db = value;
+            }
+            if let Some(value) =
+                number_param(params, "floor_db")?.or(number_param(params, "reduction_db")?)
+            {
+                nr.floor_db = value.min(0.0);
+            }
+            if let Some(value) = number_param(params, "attack_ms")? {
+                nr.attack_ms = value.max(0.1);
+            }
+            if let Some(value) = number_param(params, "release_ms")? {
+                nr.release_ms = value.max(0.1);
+            }
+            ParsedAudioEffect::NoiseReduction(nr)
+        }
         other => return Err(AudioError::UnknownEffect(other.to_owned())),
     };
     Ok(Some(parsed))
@@ -467,6 +593,13 @@ fn apply_parsed(
                         buffer.samples[frame * 2 + 1] *= gain;
                     }
                 }
+            }
+            ParsedAudioEffect::Eq(eq) => dsp::apply_eq(&mut buffer.samples, &eq),
+            ParsedAudioEffect::Compressor(comp) => {
+                dsp::apply_compressor(&mut buffer.samples, &comp)
+            }
+            ParsedAudioEffect::NoiseReduction(nr) => {
+                dsp::apply_noise_reduction(&mut buffer.samples, &nr)
             }
         }
     }

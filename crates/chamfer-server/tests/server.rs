@@ -336,7 +336,7 @@ async fn mcp_http_transport_speaks_json_rpc_and_uses_tool_permissions() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 30);
+    assert_eq!(names.len(), 54);
     for expected in [
         "capabilities",
         "project_summary",
@@ -605,6 +605,79 @@ async fn websocket_streams_events_and_presence_over_loopback() {
     }
 
     let _ = socket.close(None).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn websocket_disconnect_releases_locks_for_other_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serve_state = state.clone();
+    let server = tokio::spawn(async move {
+        let _ = serve_listener(listener, serve_state).await;
+    });
+    let project = dir.path().join("Locks.chamfer");
+    let app = router(state.clone());
+    let (status, opened) = call(
+        &app,
+        "POST",
+        "/v1/projects/open",
+        Some("agenttoken"),
+        Some(json!({"path": project.display().to_string(), "width": 180, "height": 320})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let session_id = opened["session_id"].as_str().unwrap().to_owned();
+
+    // The WebSocket client acquires a lease on V1.
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/v1/projects/{session_id}/ws?token=agenttoken"
+    ))
+    .await
+    .expect("websocket connect");
+    assert_eq!(next_json(&mut socket).await["type"], "hello");
+    assert_eq!(next_json(&mut socket).await["type"], "presence");
+    let session = state.sessions.get(&session_id).unwrap();
+    let agent = state.actors.authenticate("agenttoken").unwrap();
+    chamfer_agent::call_tool(
+        &session,
+        &agent,
+        "lock_acquire",
+        json!({"tracks": ["V1"], "ttl_ms": 60_000}),
+    )
+    .unwrap();
+    assert_eq!(session.locks.lock().unwrap().list().len(), 1);
+
+    // A different actor cannot write to the leased track yet.
+    let editor = state.actors.authenticate("edittoken").unwrap();
+    let blocked = chamfer_agent::call_tool(
+        &session,
+        &editor,
+        "op_apply",
+        json!({"base_revision": 0, "ops": [{"type": "set_track_enabled", "track_id": "V1", "enabled": false}]}),
+    );
+    assert_eq!(blocked.unwrap_err().code, "locked");
+
+    // Closing the socket releases every lease owned by that client.
+    let _ = socket.close(None).await;
+    let mut released = false;
+    for _ in 0..40 {
+        if session.locks.lock().unwrap().list().is_empty() {
+            released = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        released,
+        "leases should release when the websocket disconnects"
+    );
+    let leased =
+        chamfer_agent::call_tool(&session, &editor, "lock_acquire", json!({"tracks": ["V1"]}))
+            .expect("another actor can lease V1 after disconnect");
+    assert_eq!(leased.data["acquired"][0]["owner"], "editor");
     server.abort();
 }
 

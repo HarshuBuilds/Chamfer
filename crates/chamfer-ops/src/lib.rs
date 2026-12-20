@@ -6,8 +6,8 @@
 //! (ADR-003).
 
 use chamfer_model::{
-    Asset, AssetId, Caption, CaptionId, Clip, ClipId, Effect, EffectId, Keyframe, KeyframeId,
-    ModelError, Project, Sequence, Track, TrackId, Transition, TransitionId,
+    Asset, AssetId, Caption, CaptionId, Clip, ClipId, Effect, EffectId, Interpolation, Keyframe,
+    KeyframeId, ModelError, Params, Project, Sequence, Track, TrackId, Transition, TransitionId,
 };
 use chamfer_time::Tick;
 use chamfer_time::TimeRange;
@@ -132,6 +132,16 @@ pub enum Op {
         clip_id: ClipId,
         effect_id: EffectId,
     },
+    /// Update an existing effect's enabled flag and/or params in place.
+    UpdateEffect {
+        track_id: TrackId,
+        clip_id: ClipId,
+        effect_id: EffectId,
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        params: Option<Params>,
+    },
     AddKeyframe {
         track_id: TrackId,
         clip_id: ClipId,
@@ -141,6 +151,17 @@ pub enum Op {
         track_id: TrackId,
         clip_id: ClipId,
         keyframe_id: KeyframeId,
+    },
+    /// Update an existing keyframe (value, time, interpolation, bezier handles).
+    UpdateKeyframe {
+        track_id: TrackId,
+        clip_id: ClipId,
+        keyframe_id: KeyframeId,
+        value: f64,
+        time: Tick,
+        interpolation: Interpolation,
+        #[serde(default)]
+        bezier: Option<[f64; 4]>,
     },
     AddCaption {
         caption: Caption,
@@ -1174,6 +1195,29 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<String, OpError> {
             clip.effects.remove(position);
             Ok(format!("remove_effect {} from {}", effect_id, clip_id))
         }
+        Op::UpdateEffect {
+            track_id,
+            clip_id,
+            effect_id,
+            enabled,
+            params,
+        } => {
+            let sequence = first_sequence_mut(project)?;
+            let track = track_mut(sequence, track_id)?;
+            let clip = clip_in_track_mut(track, clip_id)?;
+            let effect = clip
+                .effects
+                .iter_mut()
+                .find(|effect| &effect.id == effect_id)
+                .ok_or_else(|| OpError::EffectNotFound(effect_id.clone(), clip_id.clone()))?;
+            if let Some(enabled) = enabled {
+                effect.enabled = *enabled;
+            }
+            if let Some(params) = params {
+                effect.params = params.clone();
+            }
+            Ok(format!("update_effect {} on {}", effect_id, clip_id))
+        }
         Op::AddKeyframe {
             track_id,
             clip_id,
@@ -1228,6 +1272,47 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<String, OpError> {
                 .ok_or_else(|| OpError::KeyframeNotFound(keyframe_id.clone(), clip_id.clone()))?;
             clip.keyframes.remove(position);
             Ok(format!("remove_keyframe {} from {}", keyframe_id, clip_id))
+        }
+        Op::UpdateKeyframe {
+            track_id,
+            clip_id,
+            keyframe_id,
+            value,
+            time,
+            interpolation,
+            bezier,
+        } => {
+            let sequence = first_sequence_mut(project)?;
+            let track = track_mut(sequence, track_id)?;
+            let clip = clip_in_track_mut(track, clip_id)?;
+            if *time < Tick::ZERO {
+                return Err(ModelError::NegativeKeyframeTime {
+                    clip: clip_id.clone(),
+                    keyframe: keyframe_id.clone(),
+                    time: time.0,
+                }
+                .into());
+            }
+            if *time > clip.duration {
+                return Err(ModelError::KeyframeOutOfRange {
+                    clip: clip_id.clone(),
+                    keyframe: keyframe_id.clone(),
+                    duration: clip.duration.0,
+                }
+                .into());
+            }
+            let keyframe = clip
+                .keyframes
+                .iter_mut()
+                .find(|keyframe| &keyframe.id == keyframe_id)
+                .ok_or_else(|| OpError::KeyframeNotFound(keyframe_id.clone(), clip_id.clone()))?;
+            keyframe.value = *value;
+            keyframe.time = *time;
+            keyframe.interpolation = *interpolation;
+            keyframe.bezier = *bezier;
+            clip.keyframes
+                .sort_by(|a, b| a.time.cmp(&b.time).then_with(|| a.id.cmp(&b.id)));
+            Ok(format!("update_keyframe {} on {}", keyframe_id, clip_id))
         }
         Op::AddCaption { caption } => {
             if caption.range.duration() <= Tick::ZERO {

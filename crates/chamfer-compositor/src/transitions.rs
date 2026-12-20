@@ -23,6 +23,8 @@ impl TransitionKind {
             "dip_to_white" | "dip-to-white" | "dip_white" => Ok(Self::DipToWhite),
             "wipe" => Ok(Self::Wipe),
             "slide" => Ok(Self::Slide),
+            // M6-03: `push` is a slide that pushes the outgoing clip out.
+            "push" => Ok(Self::Slide),
             "zoom" => Ok(Self::Zoom),
             other => Err(CompositorError::UnknownTransition(other.to_owned())),
         }
