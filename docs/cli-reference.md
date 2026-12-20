@@ -61,8 +61,9 @@ API.
 |---|---|
 | `render-frame <BUNDLE> --time <TIME> -o <OUTPUT> [--renderer auto\|gpu\|cpu]` | Render one PNG through the shared evaluator. |
 | `contact-sheet <BUNDLE> -o <OUTPUT> [--times T1,T2,...] [--count N] [--columns N] [--cell-width W] [--cell-height H] [--renderer ...]` | Render a grid of preview frames to PNG. |
-| `export <BUNDLE> -o <OUTPUT> [--start T] [--end T] [--crf N] [--chunk-frames N] [--keep-audio] [--encoder auto\|hardware\|software] [--renderer auto\|gpu\|cpu]` | Export H.264/AAC MP4 atomically, with QC (`qc_report.json` next to output). Default CRF is 20. |
+| `export <BUNDLE> -o <OUTPUT> [--start T] [--end T] [--crf N] [--chunk-frames N] [--keep-audio] [--encoder auto\|hardware\|software] [--renderer auto\|gpu\|cpu]` | Export H.264/AAC MP4 atomically, with QC (`qc_report.json` next to output) and an integrity manifest (`export_manifest.json` next to output). Default CRF is 20. |
 | `qc <BUNDLE> [--export FILE] [--report FILE] [--no-frames] [--no-audio] [--target-lufs N] [--true-peak-db N] [--max-frames N] [--fail-on-error] [--renderer ...]` | Run the QC engine and write a report; `--export` verifies the encoded MP4 (stream, duration, A/V drift). |
+| `verify <BUNDLE> [--export FILE] [--manifest FILE] [--json]` | Check an exported file against `export_manifest.json` and the current bundle without re-rendering. Exits 0 when the output size/SHA-256, timeline hash, and asset hashes match; exits 1 with the report on stdout when the output was tampered with or the timeline/assets changed since export. |
 
 - `--encoder auto` uses a probed hardware H.264 encoder (QSV/NVENC/AMF) when
   usable and falls back to `libx264`; `hardware` requires one; `software`
@@ -72,6 +73,24 @@ API.
   compositor.
 - `--chunk-frames` encodes in chunks and concatenates; a failed or cancelled
   export never replaces an existing output (see [recovery.md](recovery.md)).
+- Every export (CLI, agent tools, variants, quick) writes
+  `export_manifest.json` beside the output: source bundle `revision`, a SHA-256
+  of the rendered timeline, SHA-256 hashes of referenced asset descriptors, the
+  export settings, the output size/SHA-256 and dimensions, and the QC summary
+  (ADR-021). Check an output later with:
+
+  ```powershell
+  chamfer verify MyFirst.chamfer --export MyFirst.mp4
+  chamfer verify MyFirst.chamfer --manifest MyFirst-dir\export_manifest.json --json
+  ```
+
+  `verify` needs no re-render and no FFmpeg. It passes when the output hash and
+  size, timeline hash, and associated asset hashes match the manifest. It
+  reports warnings (exit 0) when only the bundle revision advanced or the
+  export's QC did not pass. It exits 1 when the output was modified, the
+  timeline changed after the export, or a referenced asset descriptor changed.
+  A folder holds one manifest, matching `qc_report.json`: the latest export in
+  that folder owns it.
 - QC threshold and finding details: [qc.md](qc.md).
 
 ## Agent tool parity, recipes, and workflow wrappers
