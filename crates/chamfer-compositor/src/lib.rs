@@ -8,6 +8,7 @@ pub mod color;
 pub mod cpu;
 pub mod effects;
 pub mod gpu;
+pub mod scopes;
 pub mod text;
 pub mod transitions;
 
@@ -251,6 +252,22 @@ pub enum ResolvedEffect {
         size: u32,
         /// `size^3 * 3` linear RGB values, red index fastest.
         data: Vec<f32>,
+    },
+    /// Lift/gamma/gain color wheels (M6-04).
+    ColorWheels {
+        lift: [f32; 3],
+        gamma: [f32; 3],
+        gain: [f32; 3],
+    },
+    /// Hue rotation (degrees) plus saturation scale (M6-03).
+    HueSaturation {
+        hue_degrees: f32,
+        saturation: f32,
+    },
+    /// Plugin sample tint: multiply RGB toward a color by `amount` (M6-08).
+    Tint {
+        color: [f32; 3],
+        amount: f32,
     },
 }
 
