@@ -4,10 +4,12 @@
 use crate::audit::AuditLog;
 use crate::error::ToolError;
 use crate::jobs::JobStore;
+use crate::locks::{Lease, LockManager};
 use crate::permissions::PermissionMode;
 use chamfer_index::Index;
 use chamfer_model::{Project, Resolution};
-use chamfer_store::Bundle;
+use chamfer_plugin::PluginRegistry;
+use chamfer_store::{BranchStore, Bundle};
 use chamfer_time::FrameRate;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -122,6 +124,11 @@ pub struct ProjectSession {
     pub presence: Mutex<BTreeMap<String, PresenceEntry>>,
     pub cancel_flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub artifacts: Mutex<ArtifactCache>,
+    pub branches: Mutex<BranchStore>,
+    pub locks: Mutex<LockManager>,
+    pub plugins: PluginRegistry,
+    /// Per-agent undo bookkeeping: `(actor_filter, undone_source_revision)`.
+    pub actor_undos: Mutex<Vec<(String, u64)>>,
 }
 
 impl ProjectSession {
@@ -138,6 +145,13 @@ impl ProjectSession {
         let jobs = JobStore::open(path.join("jobs.sqlite"))
             .map_err(|err| ToolError::internal(format!("cannot open job store: {err}")))?;
         let audit = AuditLog::new(path.join("logs/audit.jsonl"));
+        let branches = BranchStore::open(path.join("branches"))
+            .map_err(|err| ToolError::new("store_error", format!("cannot open branches: {err}")))?;
+        let mut plugins = PluginRegistry::new();
+        let _ = plugins.load_dir(&path.join("plugins"));
+        if let Ok(cwd) = std::env::current_dir() {
+            let _ = plugins.load_dir(&cwd.join("plugins"));
+        }
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Ok(Arc::new(Self {
             id,
@@ -150,6 +164,10 @@ impl ProjectSession {
             presence: Mutex::new(BTreeMap::new()),
             cancel_flags: Mutex::new(HashMap::new()),
             artifacts: Mutex::new(ArtifactCache::new(ARTIFACT_CACHE_CAPACITY)),
+            branches: Mutex::new(branches),
+            locks: Mutex::new(LockManager::new()),
+            plugins,
+            actor_undos: Mutex::new(Vec::new()),
         }))
     }
 
@@ -241,6 +259,61 @@ impl ProjectSession {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .insert(meta);
+    }
+
+    /// Check leases before a mutating tool call.
+    pub fn check_locks(&self, actor: &str, resources: &[String]) -> Result<(), ToolError> {
+        self.locks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .check(actor, resources)
+    }
+
+    /// Acquire leases and publish a live lock event.
+    pub fn acquire_locks(
+        &self,
+        actor: &str,
+        resources: &[String],
+        ttl_ms: Option<u64>,
+        note: Option<String>,
+    ) -> Result<Vec<Lease>, ToolError> {
+        let acquired = self
+            .locks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .acquire(actor, resources, ttl_ms, note)?;
+        self.publish(
+            json!({"type": "locks", "action": "acquire", "actor": actor, "leases": acquired}),
+        );
+        Ok(acquired)
+    }
+
+    /// Release leases owned by `actor` and publish an event.
+    pub fn release_locks(&self, actor: &str, resources: Option<&[String]>) -> Vec<Lease> {
+        let released = self
+            .locks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .release(actor, resources);
+        if !released.is_empty() {
+            self.publish(
+                json!({"type": "locks", "action": "release", "actor": actor, "leases": released}),
+            );
+        }
+        released
+    }
+
+    /// Release every lease owned by `actor` (used when a client disconnects).
+    pub fn release_locks_for(&self, actor: &str) -> Vec<Lease> {
+        let released = self
+            .locks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .release_owner(actor);
+        if !released.is_empty() {
+            self.publish(json!({"type": "locks", "action": "released_on_disconnect", "actor": actor, "leases": released}));
+        }
+        released
     }
 }
 
