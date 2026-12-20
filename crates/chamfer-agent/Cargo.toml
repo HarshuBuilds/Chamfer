@@ -13,6 +13,7 @@ chamfer-index = { workspace = true }
 chamfer-media = { workspace = true }
 chamfer-model = { workspace = true }
 chamfer-ops = { workspace = true }
+chamfer-plugin = { workspace = true }
 chamfer-render = { workspace = true }
 chamfer-store = { workspace = true }
 chamfer-time = { workspace = true }
