@@ -107,6 +107,8 @@ Chamfer is building in public, engine-first, in seven milestones. This file desc
 
 Branches and versions, multi-agent locks, keyframe curve editing, color grading, audio DSP, macOS/Linux parity, FCPXML/EDL/XML interchange, plugin SDK, visual search and tracking, alternate frontend evaluation.
 
+**Status (2026-12-21):** M6-01..M6-10 were implemented ahead of the M5-09 tester gate at user direction and are committed on `deepai-code/m6-depth-complete` (PR #10, 64 one-file commits, gates green). M6-11 (external NLE validation) and M5-09 (external testers) are Blocked on external dependencies; M6-12 (browser/Tauri prototype) is the next unblocked task. The M5 gate still has to be re-signed with real tester results before M6 is declared closed.
+
 **Entry criteria:** M5 must pass first: ten external testers complete real videos, all reports are triaged, no open P0 blocker or data-loss bug remains, and the gate is signed off in the session log (`docs/qa/alpha-gate-review.md` is the current review record; as of 2026-12-20 the gate is blocked on M5-09). Do not start M6 tasks while the M5 gate is unmet.
 
 **Post-alpha sequencing (updated at the M5-10 gate review):** order the M6 task board by severity and frequency of alpha tester feedback, while keeping the board's task IDs stable:
@@ -118,13 +120,13 @@ Branches and versions, multi-agent locks, keyframe curve editing, color grading,
 
 ## v1 scope boundaries
 
-**In scope for v1:** MP4/MOV H.264/AAC in and MP4 out; 1080p and 1080×1920; two video tracks, two audio tracks, one caption/text track; transform, crop, opacity, color adjustments, blur, sharpen, vignette, grain, LUT, fades; five transitions; titles and word-level captions; per-clip gain, pan, fades, ducking, loudness, true peak; keyframes; local analysis (transcription, scenes, beats, silence, loudness); MCP + HTTP + CLI; egui desktop UI; OTIO export; local bundle with autosave and crash recovery.
+**In scope for v1:** MP4/MOV H.264/AAC in and MP4 out; 1080p and 1080×1920; two video tracks, two audio tracks, one caption/text track; transform, crop, opacity, color adjustments, hue/saturation, color wheels, RGB curves, tint, blur, sharpen, vignette, grain, LUT (path or managed name), fades; six transitions; titles and word-level captions; per-clip gain, pan, fades, EQ, compressor, noise reduction, ducking, loudness, true peak; keyframes with bezier curves; local analysis (transcription, scenes, beats, silence, loudness, visual embeddings, subject tracking); MCP + HTTP + WebSocket + CLI; egui desktop UI; OTIO/EDL/FCPXML/FCP7 interchange; branches and multi-agent leases; declarative plugin/skill SDK; local bundle with autosave, crash recovery, managed LUTs, branches, plugins, and skill packages.
 
-**Deferred:** 4K, HDR, 10-bit, ProRes, RAW, own codecs, multicam, compound clips, full color grading suite, masks, tracking as a v1 dependency, plugins/marketplace, cloud sync, teams, accounts, render farm, mobile/web UI, branches and multi-agent locks (v2), macOS/Linux before the Windows alpha.
+**Deferred:** 4K, HDR, 10-bit, ProRes, RAW, own codecs, multicam, compound clips, masks, native/dynamic-library plugins and a plugin marketplace, cloud sync, teams, accounts, render farm, mobile/web UI (ADR-020 keeps egui), and OS-level packaging beyond the three-platform CI matrix.
 
 ## How progress is tracked
 
-- [`PROGRESS.md`](PROGRESS.md) holds the live task board (78 tasks across M0–M6), the active task, the next up to five tasks, blockers, handoff notes, and the session log.
+- [`PROGRESS.md`](PROGRESS.md) holds the live task board (80 tasks across M0–M6), the active task, the next up to five tasks, blockers, handoff notes, and the session log.
 - [`AGENTS.md`](AGENTS.md) defines the mandatory workflow every agent follows at the start and end of each session.
 - [`DECISIONS.md`](DECISIONS.md) records locked architecture decisions.
 - `scripts/progress.ps1` validates `PROGRESS.md`; CI enforces it on every push and pull request.

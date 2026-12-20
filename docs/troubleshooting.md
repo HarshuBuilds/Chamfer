@@ -203,6 +203,25 @@ for call results and revisions. A stale `base_revision` is rejected with
 conflict details; re-read `timeline_get`/`project_summary` and retry. Use
 `undo` to reverse the latest batch.
 
+**`locked` (HTTP 409) or lease conflicts**
+Another actor holds an active lease on the project, timeline, track, or clip.
+Call `lock_list` to inspect owners and expiry, wait for the TTL to expire, or
+have the owner call `lock_release`. Leases are released automatically when the
+owning WebSocket disconnects. See [locks.md](locks.md).
+
+**Branch merge rejected**
+Branches replay their batches through the normal op bus against the current
+main revision, so a merge can fail on stale revisions, overlapping ops, or
+permissions just like `op_apply`. Re-read the timeline, refresh the branch with
+`branch_apply`, and retry — there is no automatic conflict resolution. See
+[branches.md](branches.md).
+
+**Plugin or skill package not listed**
+`plugin_list` only reports manifests that validated against schema version 1
+from `<bundle>/plugins` and `./plugins`; check the manifest's `effects` and
+`processor` names against [plugin-sdk.md](plugin-sdk.md). `skill_list` reads
+packages from `<bundle>/skills`.
+
 **Missing media in agent jobs**
 Run `media_relink` with no arguments to list missing assets, then a dry-run
 folder scan (`{"folder": "D:/rushes", "dry_run": true}`) before applying. See

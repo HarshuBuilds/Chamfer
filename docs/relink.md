@@ -66,7 +66,7 @@ stale frames and restarts decoding immediately in the same renderer instance
 - `crates/chamfer-agent/src/relink.rs`: missing-asset detection, bounded folder
   scan, deterministic filename matching, and op building.
 - `crates/chamfer-agent/src/tools.rs` / `mcp.rs` / `permissions.rs`:
-  `media_relink` tool (30 tools total, class `Media`).
+  `media_relink` tool (part of the 54-tool surface, class `Media`).
 - `crates/chamfer-render/src/render.rs`, `error.rs`, `export.rs`: path-keyed
   caches, `RenderError::MissingMedia`, export preflight.
 - `crates/chamfer-ui/src/state.rs`, `backend.rs`, `panels.rs`: validated relink

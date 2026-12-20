@@ -44,6 +44,16 @@ produces a captioned vertical cut plus variants; the M4 gate demo in
 | `filler-cut` | [filler-cut.md](filler-cut.md) | Cut "um"/"uh" filler words |
 | `shortform` | [shortform.md](shortform.md) | Rushes + brief + music -> vertical + variants |
 
+## Sharing skills as packages (M6-08)
+
+Built-in recipes can be exported and listed as portable skill packages
+(`skill/skill.json` with a prompt, tags, and a validated list of built-in
+recipe names) through the `skill_export` and `skill_list` tools. Packages live
+under `<bundle>/skills` and can be zipped or shared as folders. Effect plugins
+are declarative manifests loaded from `<bundle>/plugins` and `./plugins`; see
+[plugin-sdk.md](../plugin-sdk.md) for the manifest schema and the `plugin_list`
+tool.
+
 Shared conventions:
 
 - Times accept ticks (`*_ticks`) or human values (`"1.5s"`, `"00:00:01.500"`,

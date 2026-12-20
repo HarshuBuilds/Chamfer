@@ -14,7 +14,7 @@ A video editor built around one idea: **an agent should be able to work like an 
 
 ## Status
 
-**Windows alpha hardening in progress (M5).** M0–M4 are done: the engine, wgpu compositor, agent/MCP surface, desktop app, and short-form workflows (local analysis, filler/silence cutting, captions, 9:16 reframe, beat sync, ducking, loudness normalization, multi-aspect variants). M5 adds Windows alpha packaging (portable ZIP + per-user MSI, FFmpeg setup check/downloader, version info), the Windows QA matrix, offline media relink, crash-safe exports/bundles, and QC gates. The M4 gate demo (rushes + brief + music → captioned 60-second vertical cut + three variants) is in [docs/demos/m4-gate.md](docs/demos/m4-gate.md); the Windows QA record is in [docs/qa/windows-alpha.md](docs/qa/windows-alpha.md).
+**M6 Depth implemented on `deepai-code/m6-depth-complete` (PR #10 open for merge).** M0–M4 are done: the engine, wgpu compositor, agent/MCP surface, desktop app, and short-form workflows (local analysis, filler/silence cutting, captions, 9:16 reframe, beat sync, ducking, loudness normalization, multi-aspect variants). M5 is nearly complete: Windows alpha packaging (portable ZIP + per-user MSI, FFmpeg setup check/downloader, version info), the Windows QA matrix, offline media relink, crash-safe exports/bundles, and QC gates — only the 10-tester program (M5-09) remains blocked. M6 adds branches/versions, multi-agent locks/leases, keyframe curve editing, color grading depth (scopes, wheels, curves, managed LUTs), audio DSP (EQ, compressor, noise reduction, richer ducking), macOS/Linux CI parity, EDL/FCPXML/FCP7 interchange, a plugin/skill SDK, visual search + subject tracking, and the alternate-frontend decision (ADR-020 keeps egui). The M4 gate demo (rushes + brief + music → captioned 60-second vertical cut + three variants) is in [docs/demos/m4-gate.md](docs/demos/m4-gate.md); the Windows QA record is in [docs/qa/windows-alpha.md](docs/qa/windows-alpha.md).
 
 - **Alpha release notes (v0.1.0-alpha):** [docs/release-notes/v0.1.0-alpha.md](docs/release-notes/v0.1.0-alpha.md) · **Feedback:** [GitHub Issues](https://github.com/HarshuBuilds/Chamfer/issues/new/choose)
 - **Start here (install → first export):** [docs/getting-started.md](docs/getting-started.md)
@@ -25,6 +25,7 @@ A video editor built around one idea: **an agent should be able to work like an 
 - **Short-form workflow guide:** [docs/shortform-workflows.md](docs/shortform-workflows.md)
 - **Troubleshooting:** [docs/troubleshooting.md](docs/troubleshooting.md)
 - **QC engine:** [docs/qc.md](docs/qc.md) · **Offline media / relink:** [docs/relink.md](docs/relink.md) · **Crash recovery:** [docs/recovery.md](docs/recovery.md)
+- **Depth (M6):** [branches](docs/branches.md) · [locks](docs/locks.md) · [keyframe curves](docs/keyframe-curves.md) · [color grading](docs/color-grading.md) · [audio DSP](docs/audio-dsp.md) · [interchange](docs/interchange.md) · [plugin SDK](docs/plugin-sdk.md) · [visual search](docs/visual-search.md) · [platforms](docs/platforms.md) · [alternate frontend](docs/alternate-frontend.md)
 - **M0 gate demo:** [docs/demos/m0-gate.md](docs/demos/m0-gate.md) · **M1:** [m1-gate.md](docs/demos/m1-gate.md) · **M2:** [m2-gate.md](docs/demos/m2-gate.md) · **M3:** [m3-gate.md](docs/demos/m3-gate.md) · **M4:** [m4-gate.md](docs/demos/m4-gate.md)
 - **Live status and next task:** [PROGRESS.md](PROGRESS.md)
 - **Milestones and exit gates:** [ROADMAP.md](ROADMAP.md)
@@ -65,11 +66,18 @@ Chamfer is built from the protocol up for **multiple editors — human and machi
 - Insert, overwrite, split, trim, ripple delete, move, slip, speed (0.25–4×), freeze frame
 - Linked A/V, overlap policies, keyframes with linear, ease, bezier, and hold interpolation
 
+### Collaboration
+
+- Branches: fork a project snapshot, diff, merge or cherry-pick batches, discard
+- Multi-agent leases on project, timeline, track, and clip with TTL expiry and release on WebSocket disconnect
+- Per-agent undo that applies that actor's inverse batch without disturbing other actors' edits
+
 ### Video
 
 - Transform: position, scale, rotation, anchor, crop, opacity
-- Brightness, contrast, saturation, blur, sharpen, vignette, grain, 3D LUT, fades
-- Transitions: crossfade, dip to black/white, wipe, slide, zoom
+- Brightness, contrast, saturation, hue/saturation, color wheels, RGB curves, tint, blur, sharpen, vignette, grain, 3D LUT (path or managed LUT name), fades
+- Transitions: crossfade, dip to black/white, wipe, slide, zoom, push
+- Color scopes: histogram, luma waveform, vectorscope
 
 ### Text and captions
 
@@ -80,7 +88,8 @@ Chamfer is built from the protocol up for **multiple editors — human and machi
 ### Audio
 
 - Per-clip gain, pan, fades, speed; track mixer
-- Music ducking, EBU R128 loudness normalization, true peak
+- Parametric EQ, compressor, noise reduction/gate
+- Music ducking with lookahead and high-pass, EBU R128 loudness normalization, true peak
 - Waveforms and min/max peaks per ~10 ms bucket
 
 ### Analysis
@@ -89,13 +98,15 @@ Chamfer is built from the protocol up for **multiple editors — human and machi
 - Scene cut detection
 - Beat detection (BPM, beat times)
 - Silence / VAD ranges
+- Deterministic 64-dim visual embeddings for shot search and saliency-based subject tracking for reframe
 
 ### Agent surface
 
 - MCP, HTTP, WebSocket, and CLI on the same command bus
 - `op_preview` (dry-run with projected diff) and `op_apply` (atomic batch, returns a receipt)
 - Read-back verification, permissions, scopes, audit log, per-agent undo
-- Built-in skill recipes: rough-cut, silence-cut, caption, vertical-reframe, beat-sync, music-duck, qc-deliver, filler-cut, shortform
+- Branches, locks, keyframe curves, scopes, LUTs, plugins/skills, visual search, and subject tracking tools (54 tools total)
+- Built-in skill recipes: rough-cut, silence-cut, caption, vertical-reframe, beat-sync, music-duck, qc-deliver, filler-cut, shortform; skill packages can be exported and listed
 
 ### Export
 
@@ -104,15 +115,17 @@ Chamfer is built from the protocol up for **multiple editors — human and machi
 - 720p proxy for fast scrubbing
 - Deterministic rendering: same document + same time = same frame
 - Chunked, resumable export with progress and cancel
+- Interchange: OpenTimelineIO JSON, CMX3600 EDL, FCPXML 1.9, and FCP7 XML (export + parse)
 
 ### Project bundle
 
 - Local `.chamfer` bundle with autosave and crash recovery
-- OTIO export for interchange
-- SQLite index for transcripts, scenes, beats, FTS, embeddings
+- OTIO, EDL, FCPXML, and FCP7 XML export for interchange
+- SQLite index for transcripts, scenes, beats, FTS, visual embeddings
+- Branches, managed `.cube` LUTs, plugin manifests, and skill packages stored in the bundle
 - Proxies, thumbnails, and waveforms keyed by content hash
 
-**Deferred beyond v1:** 4K, HDR, 10-bit, ProRes, RAW, built-in codecs, multicam, compound clips, a full color grading suite, plugins/marketplace, cloud sync, teams, render farm, mobile/web UI, and branches/multi-agent locks (v2).
+**Deferred beyond v1:** 4K, HDR, 10-bit, ProRes, RAW, built-in codecs, multicam, compound clips, masks, native/dynamic-library plugins and a plugin marketplace, cloud sync, teams, accounts, render farm, mobile/web UI (ADR-020 keeps egui), and OS-level packaging beyond the three-platform CI matrix.
 
 ## Architecture principles
 
@@ -127,7 +140,7 @@ Chamfer is built from the protocol up for **multiple editors — human and machi
 
 ## Repository layout
 
-The workspace layout after M2 (crates not yet filled in are scaffolds for upcoming milestones):
+The current workspace layout:
 
 ```
 chamfer/
@@ -141,14 +154,16 @@ chamfer/
     chamfer-audio/         # decode/resample/mix, loudness, cpal output
     chamfer-index/         # transcripts, scenes, beats, search, embeddings
     chamfer-render/        # frame cache, preview, export jobs, QC
-    chamfer-agent/         # MCP tools, permissions, receipts, skills
+    chamfer-agent/         # MCP tools, permissions, receipts, skills, locks
+    chamfer-plugin/        # plugin manifests, registry, skill packages
     chamfer-server/        # axum HTTP/WS, sessions, auth, presence
     chamfer-ui/            # egui panels, timeline widget, preview
-    chamfer-cli/           # CLI client + headless commands
+    chamfer-cli/           # CLI client + headless commands, interchange
   apps/
     chamfer/               # desktop binary (engine + server + UI)
     chamferd/              # headless daemon
   docs/                    # ADRs, guides, skills, demos
+  plugins/                 # sample plugin manifests
   scripts/                 # repo automation
   skills/                 # built-in recipes
   tests/                   # integration tests, golden frames, fixtures
@@ -156,11 +171,11 @@ chamfer/
 
 ## Building
 
-The Cargo workspace builds today with Rust stable (edition 2024). Planned requirements and current scope:
+The Cargo workspace builds today with Rust stable (edition 2021). Planned requirements and current scope:
 
-- Rust stable (edition 2024)
+- Rust stable (edition 2021)
 - FFmpeg and ffprobe on `PATH` (required for media import, rendering, and export)
-- Windows 10/11 first; macOS and Linux after the alpha
+- Windows 10/11 first; Linux and macOS run the CI test matrix (see [docs/platforms.md](docs/platforms.md))
 
 ```powershell
 # Build, test, and lint the workspace
@@ -168,6 +183,7 @@ cargo build -p chamfer
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo test -p chamfer --test m6_cross_platform   # core edit/export smoke test
 cargo deny check
 
 # Try the CLI (M0 edit commands + M1 render commands)
@@ -186,7 +202,7 @@ powershell -NoProfile -File scripts\demo-m3.ps1   # human + agent live co-editin
 powershell -NoProfile -File scripts\demo-m4.ps1   # rushes + brief + music -> captioned vertical cut + 3 variants
 ```
 
-See [docs/demos/m0-gate.md](docs/demos/m0-gate.md), [docs/demos/m1-gate.md](docs/demos/m1-gate.md), and [docs/demos/m2-gate.md](docs/demos/m2-gate.md) for the captured transcripts and evidence. The progress validator is `powershell -NoProfile -File scripts\progress.ps1 -Sync` followed by `powershell -NoProfile -File scripts\progress.ps1` (use `pwsh` on CI, Linux, or macOS).
+See [docs/demos/m0-gate.md](docs/demos/m0-gate.md), [m1-gate.md](docs/demos/m1-gate.md), [m2-gate.md](docs/demos/m2-gate.md), [m3-gate.md](docs/demos/m3-gate.md), and [m4-gate.md](docs/demos/m4-gate.md) for the captured transcripts and evidence. The progress validator is `powershell -NoProfile -File scripts\progress.ps1 -Sync` followed by `powershell -NoProfile -File scripts\progress.ps1` (use `pwsh` on CI, Linux, or macOS).
 
 ## Contributing
 

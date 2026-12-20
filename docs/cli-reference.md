@@ -32,8 +32,8 @@ API.
 | `add-clip <BUNDLE> --track <TRACK> --asset <ASSET> --start <TIME> --duration <DURATION> [--name NAME] [--source-start T] [--clip-id ID] [--overlap reject\|override\|push\|split_and_insert\|fit]` | Add a clip on a track (`V1`, `A1`, ...). Default overlap policy is `reject`. |
 | `split <BUNDLE> --clip <CLIP> --at <TIME> [--right-id ID]` | Split a clip at an absolute timeline time. |
 | `trim <BUNDLE> --clip <CLIP> [--start T] [--duration D \| --end T] [--source-start T]` | Trim timeline range or slip the source in-point; `--duration` and `--end` are mutually exclusive. |
-| `effect-add <BUNDLE> --clip <CLIP> --kind <KIND> [--effect-id ID] [--params JSON] [--param key=value]...` | Add a video or audio effect (e.g. `opacity`, `transform`, `blur`, `audio.gain`, `audio.fades`). |
-| `transition-add <BUNDLE> --track <TRACK> --kind <KIND> --at <TIME> --duration D [--transition-id ID] [--params JSON] [--param k=v]...` | Add `crossfade`, `dip_to_black`, `dip_to_white`, `wipe`, `slide`, or `zoom` at a cut. |
+| `effect-add <BUNDLE> --clip <CLIP> --kind <KIND> [--effect-id ID] [--params JSON] [--param key=value]...` | Add a video or audio effect (e.g. `opacity`, `transform`, `blur`, `hue_saturation`, `color_wheels`, `rgb_curves`, `tint`, `lut3d`, `audio.gain`, `audio.fades`, `audio.eq`, `audio.compressor`, `audio.noise_reduction`). |
+| `transition-add <BUNDLE> --track <TRACK> --kind <KIND> --at <TIME> --duration D [--transition-id ID] [--params JSON] [--param k=v]...` | Add `crossfade`, `dip_to_black`, `dip_to_white`, `wipe`, `slide`, `zoom`, or `push` at a cut. |
 | `caption-add <BUNDLE> --text <TEXT> --start <TIME> --end <TIME> [--caption-id ID] [--style JSON] [--style-param k=v]...` | Add a styled caption (e.g. `--style-param preset=karaoke`; see the PowerShell quoting note above for `--style` JSON). |
 | `keyframe-add <BUNDLE> --clip <CLIP> --property <PROP> --time <TIME> --value <VALUE> [--interpolation linear\|hold\|ease\|bezier] [--bezier x1,y1,x2,y2] [--keyframe-id ID]` | Keyframe a clip property or effect param (`opacity`, `transform.translate_x`, `effect.<id>.<param>`, ...). |
 | `track-audio <BUNDLE> --track <TRACK> [--mute \| --unmute] [--solo \| --unsolo]` | Set mute/solo on an audio track. |
@@ -41,6 +41,19 @@ API.
 | `undo <BUNDLE>` | Undo the latest committed batch. |
 | `redo <BUNDLE>` | Redo the latest undone batch. |
 | `export-otio <BUNDLE> [-o FILE]` | Export the primary sequence as OpenTimelineIO JSON (stdout when `-o` omitted). |
+| `export-edl <BUNDLE> [-o FILE]` | Export the primary sequence as CMX3600 EDL. |
+| `export-fcpxml <BUNDLE> [-o FILE]` | Export the primary sequence as FCPXML 1.9. |
+| `export-fcpxml-xml <BUNDLE> [-o FILE]` | Export the primary sequence as FCP7 XML (`xmeml` v4). |
+| `parse-edl <FILE>` | Parse a CMX3600 EDL and print tracks/clips as JSON. |
+| `parse-fcpxml <FILE>` | Parse FCPXML and print tracks/clips as JSON. |
+| `parse-fcpxml-xml <FILE>` | Parse FCP7 XML (`xmeml`) and print tracks/clips as JSON. |
+
+- Interchange round-trip tolerance and format details: [interchange.md](interchange.md).
+- `lut3d` accepts either `--param path=<file.cube>` or a managed LUT name
+  (`--param lut_name=<name>`, registered under `<bundle>/luts/`); see
+  [color-grading.md](color-grading.md).
+- Effect parameter schemas for the new grading and audio processors are in
+  [color-grading.md](color-grading.md) and [audio-dsp.md](audio-dsp.md).
 
 ## Preview, export, and QC
 
