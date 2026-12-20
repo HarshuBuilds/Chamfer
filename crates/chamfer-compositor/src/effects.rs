@@ -24,6 +24,10 @@ pub const EFFECT_KINDS: &[&str] = &[
     "vignette",
     "grain",
     "lut3d",
+    "hue_saturation",
+    "color_wheels",
+    "rgb_curves",
+    "tint",
 ];
 
 /// True when `kind` is a known effect kind.
@@ -162,8 +166,218 @@ pub fn parse_effect(kind: &str, params: &Params) -> Result<ParsedEffect, Composi
             let lut = parse_lut_params(params)?;
             Ok(ParsedEffect::Effect(lut))
         }
+        "hue_saturation" => {
+            let hue_degrees = f32_param(params, "hue", 0.0, Some(-180.0), Some(180.0))?;
+            let saturation = f32_param(params, "saturation", 1.0, Some(0.0), Some(4.0))?;
+            Ok(ParsedEffect::Effect(ResolvedEffect::HueSaturation {
+                hue_degrees,
+                saturation,
+            }))
+        }
+        "color_wheels" => {
+            let lift = vec3_param(params, "lift", [0.0, 0.0, 0.0])?;
+            let gamma = vec3_param(params, "gamma", [1.0, 1.0, 1.0])?;
+            let gain = vec3_param(params, "gain", [1.0, 1.0, 1.0])?;
+            Ok(ParsedEffect::Effect(ResolvedEffect::ColorWheels {
+                lift: [
+                    lift[0].clamp(-1.0, 1.0),
+                    lift[1].clamp(-1.0, 1.0),
+                    lift[2].clamp(-1.0, 1.0),
+                ],
+                gamma: [
+                    gamma[0].clamp(0.1, 4.0),
+                    gamma[1].clamp(0.1, 4.0),
+                    gamma[2].clamp(0.1, 4.0),
+                ],
+                gain: [
+                    gain[0].clamp(0.0, 4.0),
+                    gain[1].clamp(0.0, 4.0),
+                    gain[2].clamp(0.0, 4.0),
+                ],
+            }))
+        }
+        "rgb_curves" => {
+            let r = parse_curve(params, "r")?;
+            let g = parse_curve(params, "g")?;
+            let b = parse_curve(params, "b")?;
+            Ok(ParsedEffect::Effect(ResolvedEffect::Lut3D {
+                size: 16,
+                data: curves_to_lut(&r, &g, &b, 16),
+            }))
+        }
+        "tint" => {
+            let color = match string_param(params, "color") {
+                Some(text) => parse_hex_color(&text)?,
+                None => {
+                    let r = f32_param(params, "r", 1.0, Some(0.0), Some(1.0))?;
+                    let g = f32_param(params, "g", 1.0, Some(0.0), Some(1.0))?;
+                    let b = f32_param(params, "b", 1.0, Some(0.0), Some(1.0))?;
+                    [r, g, b]
+                }
+            };
+            let amount = f32_param(params, "amount", 1.0, Some(0.0), Some(1.0))?;
+            Ok(ParsedEffect::Effect(ResolvedEffect::Tint { color, amount }))
+        }
         other => Err(CompositorError::UnknownEffect(other.to_owned())),
     }
+}
+
+fn vec3_param(params: &Params, key: &str, default: [f32; 3]) -> Result<[f32; 3], CompositorError> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Array(items)) if items.len() == 3 => {
+            let mut out = default;
+            for (index, item) in items.iter().enumerate() {
+                out[index] = item
+                    .as_f64()
+                    .ok_or_else(|| CompositorError::InvalidParams {
+                        kind: "color_wheels".into(),
+                        message: format!("param '{key}' must contain three numbers"),
+                    })? as f32;
+            }
+            Ok(out)
+        }
+        Some(Value::String(text)) => {
+            let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+            if parts.len() != 3 {
+                return Err(CompositorError::InvalidParams {
+                    kind: "color_wheels".into(),
+                    message: format!("param '{key}' must contain three numbers"),
+                });
+            }
+            let mut out = default;
+            for (index, part) in parts.iter().enumerate() {
+                out[index] = part
+                    .parse::<f32>()
+                    .map_err(|_| CompositorError::InvalidParams {
+                        kind: "color_wheels".into(),
+                        message: format!("param '{key}' is not numeric"),
+                    })?;
+            }
+            Ok(out)
+        }
+        Some(_) => Err(CompositorError::InvalidParams {
+            kind: "color_wheels".into(),
+            message: format!("param '{key}' must be an array of three numbers"),
+        }),
+    }
+}
+
+/// Parse an RGB curve: either `[[x, y], ...]` control points or a list of
+/// evenly spaced values, always including endpoints 0 and 1.
+fn parse_curve(params: &Params, key: &str) -> Result<Vec<(f32, f32)>, CompositorError> {
+    let identity = vec![(0.0f32, 0.0f32), (1.0, 1.0)];
+    let Some(value) = params.get(key) else {
+        return Ok(identity);
+    };
+    let Some(items) = value.as_array() else {
+        return Err(CompositorError::InvalidParams {
+            kind: "rgb_curves".into(),
+            message: format!("curve '{key}' must be an array"),
+        });
+    };
+    if items.is_empty() {
+        return Ok(identity);
+    }
+    let mut points: Vec<(f32, f32)> = Vec::new();
+    let pair_style = items
+        .first()
+        .is_some_and(|item| item.as_array().is_some_and(|pair| pair.len() == 2));
+    if pair_style {
+        for item in items {
+            let pair = item
+                .as_array()
+                .ok_or_else(|| CompositorError::InvalidParams {
+                    kind: "rgb_curves".into(),
+                    message: format!("curve '{key}' points must be [x, y] pairs"),
+                })?;
+            let x = pair[0].as_f64().unwrap_or(0.0) as f32;
+            let y = pair[1].as_f64().unwrap_or(0.0) as f32;
+            points.push((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
+        }
+    } else {
+        let count = items.len();
+        for (index, item) in items.iter().enumerate() {
+            let y = item
+                .as_f64()
+                .ok_or_else(|| CompositorError::InvalidParams {
+                    kind: "rgb_curves".into(),
+                    message: format!("curve '{key}' values must be numbers"),
+                })? as f32;
+            let x = if count == 1 {
+                0.5
+            } else {
+                index as f32 / (count - 1) as f32
+            };
+            points.push((x, y.clamp(0.0, 1.0)));
+        }
+    }
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if points.first().is_none_or(|point| point.0 > 0.0) {
+        points.insert(0, (0.0, 0.0));
+    }
+    if points.last().is_none_or(|point| point.0 < 1.0) {
+        points.push((1.0, 1.0));
+    }
+    Ok(points)
+}
+
+fn eval_curve(points: &[(f32, f32)], x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if points.is_empty() {
+        return x;
+    }
+    if x <= points[0].0 {
+        return points[0].1;
+    }
+    for pair in points.windows(2) {
+        let (x0, y0) = pair[0];
+        let (x1, y1) = pair[1];
+        if x <= x1 {
+            if (x1 - x0).abs() <= f32::EPSILON {
+                return y1;
+            }
+            let t = (x - x0) / (x1 - x0);
+            return y0 + (y1 - y0) * t;
+        }
+    }
+    points[points.len() - 1].1
+}
+
+fn curves_to_lut(r: &[(f32, f32)], g: &[(f32, f32)], b: &[(f32, f32)], size: u32) -> Vec<f32> {
+    let n = size as usize;
+    let mut data = vec![0.0f32; n * n * n * 3];
+    let max = (n - 1) as f32;
+    for bi in 0..n {
+        for gi in 0..n {
+            for ri in 0..n {
+                let index = (ri + gi * n + bi * n * n) * 3;
+                data[index] = eval_curve(r, ri as f32 / max);
+                data[index + 1] = eval_curve(g, gi as f32 / max);
+                data[index + 2] = eval_curve(b, bi as f32 / max);
+            }
+        }
+    }
+    data
+}
+
+fn parse_hex_color(text: &str) -> Result<[f32; 3], CompositorError> {
+    let hex = text.trim().trim_start_matches('#');
+    if hex.len() != 6 || !hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err(CompositorError::InvalidParams {
+            kind: "tint".into(),
+            message: "param 'color' must be a 6-digit hex color".into(),
+        });
+    }
+    let channel = |range: std::ops::Range<usize>| -> Result<f32, CompositorError> {
+        u8::from_str_radix(&hex[range], 16)
+            .map(|value| f32::from(value) / 255.0)
+            .map_err(|_| CompositorError::InvalidParams {
+                kind: "tint".into(),
+                message: "param 'color' must be a 6-digit hex color".into(),
+            })
+    };
+    Ok([channel(0..2)?, channel(2..4)?, channel(4..6)?])
 }
 
 fn parse_lut_params(params: &Params) -> Result<ResolvedEffect, CompositorError> {
@@ -411,6 +625,39 @@ pub fn param_schema(kind: &str) -> Option<Value> {
                 "size": { "type": "integer", "default": 17, "min": 2, "max": 64 },
                 "data": { "type": "array", "description": "size^3 RGB triplets, red index fastest" },
                 "cube": { "type": "string", "description": "Adobe .cube LUT text" }
+            }
+        }),
+        "hue_saturation" => json!({
+            "kind": "hue_saturation",
+            "properties": {
+                "hue": { "type": "number", "default": 0.0, "min": -180.0, "max": 180.0 },
+                "saturation": { "type": "number", "default": 1.0, "min": 0.0, "max": 4.0 }
+            }
+        }),
+        "color_wheels" => json!({
+            "kind": "color_wheels",
+            "properties": {
+                "lift": { "type": "array", "default": [0.0, 0.0, 0.0], "description": "Shadow lift [r, g, b]" },
+                "gamma": { "type": "array", "default": [1.0, 1.0, 1.0], "description": "Midtone gamma [r, g, b]" },
+                "gain": { "type": "array", "default": [1.0, 1.0, 1.0], "description": "Highlight gain [r, g, b]" }
+            }
+        }),
+        "rgb_curves" => json!({
+            "kind": "rgb_curves",
+            "properties": {
+                "r": { "type": "array", "description": "Red control points [[x, y], ...] or evenly spaced values" },
+                "g": { "type": "array", "description": "Green control points [[x, y], ...] or evenly spaced values" },
+                "b": { "type": "array", "description": "Blue control points [[x, y], ...] or evenly spaced values" }
+            }
+        }),
+        "tint" => json!({
+            "kind": "tint",
+            "properties": {
+                "color": { "type": "string", "default": "#ffffff", "description": "Hex color (#rrggbb)" },
+                "r": { "type": "number", "default": 1.0, "min": 0.0, "max": 1.0 },
+                "g": { "type": "number", "default": 1.0, "min": 0.0, "max": 1.0 },
+                "b": { "type": "number", "default": 1.0, "min": 0.0, "max": 1.0 },
+                "amount": { "type": "number", "default": 1.0, "min": 0.0, "max": 1.0 }
             }
         }),
         _ => return None,
