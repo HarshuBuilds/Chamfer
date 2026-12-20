@@ -16,6 +16,52 @@ shared undo history.
    - Source build: `target\release\chamferd.exe`
 3. Choose the project bundle path and a folder allowlist for media access.
 
+## One-command client setup: `chamfer setup mcp`
+
+Instead of editing client config by hand, generate (or merge) the MCP server
+entry with the CLI:
+
+```powershell
+# Print the config without touching disk
+chamfer setup mcp --client claude --print
+
+# Merge into Claude Desktop's claude_desktop_config.json
+chamfer setup mcp --client claude --project C:\work\MyVideo.chamfer
+
+# Cursor (~/.cursor/mcp.json) or VS Code (.vscode/mcp.json in the workspace)
+chamfer setup mcp --client cursor --project C:\work\MyVideo.chamfer
+chamfer setup mcp --client vscode --project C:\work\MyVideo.chamfer
+```
+
+| Client | Config file | Section | Entry |
+|---|---|---|---|
+| `claude` | `%APPDATA%\Claude\claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/...`, Linux: `~/.config/Claude/...`) | `mcpServers` | `command` + `args` |
+| `cursor` | `~/.cursor/mcp.json` | `mcpServers` | `command` + `args` |
+| `vscode` | `.vscode/mcp.json` in the current folder | `servers` | `type: "stdio"`, `command` + `args` |
+
+Defaults and flags:
+
+- `--print` writes nothing; stdout is the complete client config JSON.
+- `--config-file PATH` overrides the target config path.
+- `--project PATH` defaults to `./MyVideo.chamfer`; the server starts with
+  `--mcp-stdio --project <path> --create`, plus `--name`, `--width` (1080),
+  `--height` (1920), and `--fps` (30).
+- `--server PATH` overrides the `chamferd` executable; by default it is looked
+  up next to `chamfer`, its parent, or `%LOCALAPPDATA%\Chamfer`.
+- `--actor NAME` (default `agent`), `--mode read_only|suggest|edit|autopilot`
+  (default `edit`), `--token TOKEN` (default `dev-token`; change it), and
+  repeatable `--allowlist DIR` (default: the project folder) build the actor
+  spec passed to `chamferd`.
+- Writing merges only the `chamfer` entry: other servers and top-level keys
+  are preserved. An existing file that is not valid JSON or has a non-object
+  section is left untouched and reported as an error.
+- Restart the client after writing; `--json` prints a report with
+  `config_path`, `section`, `entry`, `created`, and `replaced`.
+
+Check the environment any time with `chamfer doctor` (FFmpeg, whisper, MCP
+daemon, environment overrides). `--json` is available for scripting; the
+command exits non-zero when a required check (currently FFmpeg) fails.
+
 ## Stdio setup (recommended for desktop MCP clients)
 
 The MCP server runs as a child process reading newline-delimited JSON-RPC 2.0
