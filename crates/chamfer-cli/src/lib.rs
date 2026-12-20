@@ -8,6 +8,7 @@ pub mod interchange;
 pub mod m1;
 pub mod otio;
 pub mod parity;
+pub mod quick;
 pub mod setup;
 
 pub use m1::{
@@ -170,6 +171,8 @@ pub enum Command {
     Loudness(parity::LoudnessArgs),
     /// List missing media or relink offline assets by path or folder.
     Relink(parity::RelinkArgs),
+    /// One command from a rushes folder to a captioned, QC'd vertical short.
+    Quick(quick::QuickArgs),
     /// Print version, build, target, and FFmpeg information.
     Version,
     /// Check or install the FFmpeg sidecar.
@@ -374,12 +377,13 @@ pub fn execute(cli: Cli) -> Result<String, CliError> {
         Command::Variants(args) => parity::cmd_variants(args, json_output),
         Command::Loudness(args) => parity::cmd_loudness(args, json_output),
         Command::Relink(args) => parity::cmd_relink(args, json_output),
+        Command::Quick(args) => quick::cmd_quick(args, json_output),
         Command::Version => setup::cmd_version(json_output),
         Command::Setup(args) => setup::cmd_setup(&args, json_output),
     }
 }
 
-fn json_text(value: &Value) -> Result<String, CliError> {
+pub(crate) fn json_text(value: &Value) -> Result<String, CliError> {
     let mut text = serde_json::to_string_pretty(value)?;
     text.push('\n');
     Ok(text)
@@ -413,7 +417,7 @@ fn kind_from_path(path: &Path) -> AssetKind {
 ///
 /// Accepted forms: `<n>s` or `<n.ns>s` (seconds), `<n>ms`, `<n>t` (ticks), a
 /// bare integer (ticks), or `HH:MM:SS:FF` in the project frame rate.
-fn parse_time(input: &str, frame_rate: FrameRate) -> Result<Tick, CliError> {
+pub(crate) fn parse_time(input: &str, frame_rate: FrameRate) -> Result<Tick, CliError> {
     let s = input.trim();
     if s.is_empty() {
         return Err(CliError::InvalidTime(input.to_owned()));
