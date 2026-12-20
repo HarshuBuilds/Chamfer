@@ -4,6 +4,7 @@
 //! through the engine, and commits it crash-safely. Commands support human
 //! output by default and compact machine-readable output with `--json`.
 
+pub mod interchange;
 pub mod m1;
 pub mod otio;
 pub mod setup;
@@ -37,6 +38,8 @@ pub enum CliError {
     Time(#[from] TimeError),
     #[error(transparent)]
     Otio(#[from] otio::OtioError),
+    #[error(transparent)]
+    Interchange(#[from] interchange::InterchangeError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -112,6 +115,18 @@ pub enum Command {
     Redo(BundleArgs),
     /// Export the primary sequence as OpenTimelineIO JSON.
     ExportOtio(ExportOtioArgs),
+    /// Export the primary sequence as a CMX3600 EDL.
+    ExportEdl(ExportExchangeArgs),
+    /// Export the primary sequence as FCPXML 1.9.
+    ExportFcpxml(ExportExchangeArgs),
+    /// Export the primary sequence as FCP7 XML (xmeml).
+    ExportFcpxmlXml(ExportExchangeArgs),
+    /// Parse a CMX3600 EDL and print tracks/clips as JSON.
+    ParseEdl(ParseExchangeArgs),
+    /// Parse FCPXML and print tracks/clips as JSON.
+    ParseFcpxml(ParseExchangeArgs),
+    /// Parse FCP7 XML (xmeml) and print tracks/clips as JSON.
+    ParseFcpxmlXml(ParseExchangeArgs),
     /// Add an effect (video or audio) to a clip.
     EffectAdd(EffectAddArgs),
     /// Add a transition at a cut point on a track.
@@ -258,6 +273,20 @@ pub struct ExportOtioArgs {
     pub output: Option<PathBuf>,
 }
 
+#[derive(Debug, Args)]
+pub struct ExportExchangeArgs {
+    pub bundle: PathBuf,
+    /// Write the interchange document to this file; when omitted it is printed to stdout.
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct ParseExchangeArgs {
+    /// Interchange document to parse.
+    pub file: PathBuf,
+}
+
 /// Parse arguments and run the CLI, returning a process exit code.
 pub fn run_cli() -> ExitCode {
     let cli = Cli::parse();
@@ -297,6 +326,12 @@ pub fn execute(cli: Cli) -> Result<String, CliError> {
         Command::Undo(args) => cmd_undo(args, json_output),
         Command::Redo(args) => cmd_redo(args, json_output),
         Command::ExportOtio(args) => cmd_export_otio(args, json_output),
+        Command::ExportEdl(args) => cmd_export_interchange("edl", args, json_output),
+        Command::ExportFcpxml(args) => cmd_export_interchange("fcpxml", args, json_output),
+        Command::ExportFcpxmlXml(args) => cmd_export_interchange("xmeml", args, json_output),
+        Command::ParseEdl(args) => cmd_parse_interchange("edl", args, json_output),
+        Command::ParseFcpxml(args) => cmd_parse_interchange("fcpxml", args, json_output),
+        Command::ParseFcpxmlXml(args) => cmd_parse_interchange("xmeml", args, json_output),
         Command::EffectAdd(args) => m1::cmd_effect_add(args, json_output),
         Command::TransitionAdd(args) => m1::cmd_transition_add(args, json_output),
         Command::CaptionAdd(args) => m1::cmd_caption_add(args, json_output),
@@ -1011,6 +1046,97 @@ fn cmd_export_otio(args: ExportOtioArgs, json_output: bool) -> Result<String, Cl
         ));
     }
     json_text(&value)
+}
+
+fn cmd_export_interchange(
+    kind: &str,
+    args: ExportExchangeArgs,
+    json_output: bool,
+) -> Result<String, CliError> {
+    let bundle = Bundle::open(&args.bundle)?;
+    let project = bundle.project();
+    let sequence = project.sequence().ok_or(CliError::NoSequence)?;
+    let text = match kind {
+        "edl" => interchange::export_edl(project)?,
+        "fcpxml" => interchange::export_fcpxml(project)?,
+        _ => interchange::export_fcpxml_xml(project)?,
+    };
+    let clip_count: usize = sequence.tracks.iter().map(|track| track.clips.len()).sum();
+    if let Some(output) = args.output {
+        if let Some(parent) = output.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        fs::write(&output, &text)?;
+        if json_output {
+            return json_text(&json!({
+                "format": kind,
+                "output": output.display().to_string(),
+                "track_count": sequence.tracks.len(),
+                "clip_count": clip_count,
+                "bytes": text.len(),
+            }));
+        }
+        return Ok(format!(
+            "Exported {kind} to {} ({} track(s), {} clip(s))\n",
+            output.display(),
+            sequence.tracks.len(),
+            clip_count
+        ));
+    }
+    if json_output {
+        return json_text(&json!({
+            "format": kind,
+            "track_count": sequence.tracks.len(),
+            "clip_count": clip_count,
+            "document": text,
+        }));
+    }
+    Ok(text)
+}
+
+fn parsed_timeline_json(parsed: &interchange::ParsedTimeline) -> Value {
+    json!({
+        "name": parsed.name,
+        "fps": {"num": parsed.frame_rate.num, "den": parsed.frame_rate.den},
+        "tracks": parsed.tracks.iter().map(|track| json!({
+            "name": track.name,
+            "kind": track.kind,
+            "clips": track.clips.iter().map(|clip| json!({
+                "name": clip.name,
+                "start_frame": clip.start_frame,
+                "duration_frames": clip.duration_frames,
+                "source_start_frame": clip.source_start_frame,
+                "asset_path": clip.asset_path
+            })).collect::<Vec<_>>()
+        })).collect::<Vec<_>>()
+    })
+}
+
+fn cmd_parse_interchange(
+    kind: &str,
+    args: ParseExchangeArgs,
+    json_output: bool,
+) -> Result<String, CliError> {
+    let text = fs::read_to_string(&args.file)?;
+    let parsed = match kind {
+        "edl" => interchange::parse_edl(&text)?,
+        "fcpxml" => interchange::parse_fcpxml(&text)?,
+        _ => interchange::parse_fcpxml_xml(&text)?,
+    };
+    let value = parsed_timeline_json(&parsed);
+    if json_output {
+        return json_text(&value);
+    }
+    let clip_count: usize = parsed.tracks.iter().map(|track| track.clips.len()).sum();
+    Ok(format!(
+        "Parsed {kind}: {} track(s), {} clip(s), {} fps\n{}",
+        parsed.tracks.len(),
+        clip_count,
+        parsed.frame_rate.as_f64(),
+        serde_json::to_string_pretty(&value)?
+    ))
 }
 
 #[cfg(test)]
