@@ -360,7 +360,66 @@ fn apply_effect(buffer: &mut [[f32; 4]], width: usize, height: usize, effect: &R
                 pixel[2] = rgb[2].clamp(0.0, 1.0);
             }
         }
+        ResolvedEffect::ColorWheels { lift, gamma, gain } => {
+            for pixel in buffer.iter_mut() {
+                for channel in 0..3 {
+                    let mut value = pixel[channel] * gain[channel] + lift[channel];
+                    value = value.max(0.0).powf(1.0 / gamma[channel]);
+                    pixel[channel] = value.clamp(0.0, 1.0);
+                }
+            }
+        }
+        ResolvedEffect::HueSaturation {
+            hue_degrees,
+            saturation,
+        } => {
+            let angle = hue_degrees.to_radians();
+            let (sin_a, cos_a) = angle.sin_cos();
+            let matrix = hue_rotation_matrix(cos_a, sin_a);
+            for pixel in buffer.iter_mut() {
+                let luma = pixel[0] * LUMA_WEIGHTS[0]
+                    + pixel[1] * LUMA_WEIGHTS[1]
+                    + pixel[2] * LUMA_WEIGHTS[2];
+                let mut rgb = [
+                    luma + (pixel[0] - luma) * saturation,
+                    luma + (pixel[1] - luma) * saturation,
+                    luma + (pixel[2] - luma) * saturation,
+                ];
+                let rotated = [
+                    matrix[0] * rgb[0] + matrix[1] * rgb[1] + matrix[2] * rgb[2],
+                    matrix[3] * rgb[0] + matrix[4] * rgb[1] + matrix[5] * rgb[2],
+                    matrix[6] * rgb[0] + matrix[7] * rgb[1] + matrix[8] * rgb[2],
+                ];
+                rgb = rotated;
+                for channel in 0..3 {
+                    pixel[channel] = rgb[channel].clamp(0.0, 1.0);
+                }
+            }
+        }
+        ResolvedEffect::Tint { color, amount } => {
+            for pixel in buffer.iter_mut() {
+                for channel in 0..3 {
+                    let factor = 1.0 + (color[channel] - 1.0) * amount;
+                    pixel[channel] = (pixel[channel] * factor).clamp(0.0, 1.0);
+                }
+            }
+        }
     }
+}
+
+/// Shared RGB hue-rotation matrix used by both the CPU and GPU renderers.
+pub(crate) fn hue_rotation_matrix(cos_a: f32, sin_a: f32) -> [f32; 9] {
+    [
+        0.213 + cos_a * 0.787 - sin_a * 0.213,
+        0.715 - cos_a * 0.715 - sin_a * 0.715,
+        0.072 - cos_a * 0.072 + sin_a * 0.928,
+        0.213 - cos_a * 0.213 + sin_a * 0.143,
+        0.715 + cos_a * 0.285 + sin_a * 0.140,
+        0.072 - cos_a * 0.072 - sin_a * 0.283,
+        0.213 - cos_a * 0.213 - sin_a * 0.787,
+        0.715 - cos_a * 0.715 + sin_a * 0.715,
+        0.072 + cos_a * 0.928 + sin_a * 0.072,
+    ]
 }
 
 fn gaussian_weights(sigma: f32, radius: usize) -> Vec<f32> {
@@ -460,6 +519,7 @@ fn lut_sample(data: &[f32], size: u32, rgb: [f32; 3]) -> [f32; 3] {
     out
 }
 
+// Pixel transition helper takes all resolved transition fields explicitly.
 #[allow(clippy::too_many_arguments)]
 fn transition_pixel(
     spec: &TransitionSpec,
