@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "name": "sample-tint",
+  "version": "0.1.0",
+  "description": "Sample Chamfer effect plugin that registers the tint effect.",
+  "author": "Chamfer",
+  "license": "MIT OR Apache-2.0",
+  "effects": [
+    {
+      "kind": "tint",
+      "name": "Tint",
+      "description": "Multiply RGB toward a color by amount.",
+      "processor": "tint",
+      "params": [
+        {
+          "name": "color",
+          "type": "string",
+          "description": "Hex RGB color, for example #ff8040.",
+          "default": "#ff8040"
+        },
+        {
+          "name": "amount",
+          "type": "number",
+          "description": "Mix amount from 0 to 1.",
+          "default": 1.0,
+          "min": 0.0,
+          "max": 1.0
+        }
+      ]
+    }
+  ]
+}
