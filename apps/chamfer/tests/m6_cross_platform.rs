@@ -118,6 +118,7 @@ fn core_edit_and_export_smoke_on_every_platform() {
         qc_report_path: None,
         qc_config: chamfer_render::QcConfig::default(),
         encoder: Default::default(),
+        revision: bundle.revision(),
     };
     let cancel = AtomicBool::new(false);
     let result = export_mp4(
