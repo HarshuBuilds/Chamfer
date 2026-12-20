@@ -11,6 +11,7 @@ members = [
   "crates/chamfer-index",
   "crates/chamfer-render",
   "crates/chamfer-agent",
+  "crates/chamfer-plugin",
   "crates/chamfer-server",
   "crates/chamfer-ui",
   "crates/chamfer-cli",
@@ -36,6 +37,7 @@ chamfer-audio = { path = "crates/chamfer-audio" }
 chamfer-index = { path = "crates/chamfer-index" }
 chamfer-render = { path = "crates/chamfer-render" }
 chamfer-agent = { path = "crates/chamfer-agent" }
+chamfer-plugin = { path = "crates/chamfer-plugin" }
 chamfer-server = { path = "crates/chamfer-server" }
 chamfer-ui = { path = "crates/chamfer-ui" }
 chamfer-cli = { path = "crates/chamfer-cli" }
