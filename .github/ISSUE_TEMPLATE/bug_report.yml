@@ -1,0 +1,79 @@
+name: Bug report
+description: Report a reproducible problem in Chamfer alpha
+title: "[bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Chamfer alpha. Please include diagnostics and leave out private media, tokens, or credentials.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+      placeholder: Describe the failure and any error text or JSON output.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands, MCP tool calls, or UI actions; attach a minimal synthetic clip if needed.
+      placeholder: |
+        1. chamfer init ...
+        2. chamfer import ...
+        3. chamfer export ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Output of `chamfer version --json`
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Output of `chamfer setup check --json`
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - Other (describe in additional context)
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver version
+      placeholder: e.g. Intel UHD Graphics 31.0.101.2141
+  - type: dropdown
+    id: encoder
+    attributes:
+      label: Encoder / compositor
+      options:
+        - auto (default)
+        - hardware
+        - software (libx264)
+        - cpu compositor
+        - unknown
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, QC report, or ffprobe output
+      description: Paste relevant `qc_report.json` findings, bundle logs, or ffprobe lines. Do not include secrets.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I checked docs/troubleshooting.md and searched existing issues.
+          required: true
+        - label: I removed private media, tokens, and credentials from this report.
+          required: true

@@ -16,6 +16,7 @@ A video editor built around one idea: **an agent should be able to work like an 
 
 **Windows alpha hardening in progress (M5).** M0–M4 are done: the engine, wgpu compositor, agent/MCP surface, desktop app, and short-form workflows (local analysis, filler/silence cutting, captions, 9:16 reframe, beat sync, ducking, loudness normalization, multi-aspect variants). M5 adds Windows alpha packaging (portable ZIP + per-user MSI, FFmpeg setup check/downloader, version info), the Windows QA matrix, offline media relink, crash-safe exports/bundles, and QC gates. The M4 gate demo (rushes + brief + music → captioned 60-second vertical cut + three variants) is in [docs/demos/m4-gate.md](docs/demos/m4-gate.md); the Windows QA record is in [docs/qa/windows-alpha.md](docs/qa/windows-alpha.md).
 
+- **Alpha release notes (v0.1.0-alpha):** [docs/release-notes/v0.1.0-alpha.md](docs/release-notes/v0.1.0-alpha.md) · **Feedback:** [GitHub Issues](https://github.com/HarshuBuilds/Chamfer/issues/new/choose)
 - **Start here (install → first export):** [docs/getting-started.md](docs/getting-started.md)
 - **Windows install, FFmpeg setup, packaging:** [docs/windows-install.md](docs/windows-install.md)
 - **MCP setup for agents:** [docs/mcp-setup.md](docs/mcp-setup.md)
