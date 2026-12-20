@@ -6,6 +6,7 @@
 
 pub mod interchange;
 pub mod m1;
+pub mod onboarding;
 pub mod otio;
 pub mod parity;
 pub mod quick;
@@ -76,6 +77,9 @@ pub enum CliError {
         status: String,
         message: String,
     },
+    /// A command finished with an unhealthy report but still has output to print.
+    #[error("command reported failure (exit code {code})")]
+    Exit { code: u8, output: String },
 }
 
 impl From<StoreError> for CliError {
@@ -175,8 +179,10 @@ pub enum Command {
     Quick(quick::QuickArgs),
     /// Print version, build, target, and FFmpeg information.
     Version,
-    /// Check or install the FFmpeg sidecar.
+    /// Check or install the FFmpeg sidecar, MCP client config, or whisper model.
     Setup(setup::SetupArgs),
+    /// Diagnose FFmpeg, whisper, MCP daemon, and environment health.
+    Doctor,
 }
 
 #[derive(Debug, Args)]
@@ -323,6 +329,10 @@ pub fn run_cli() -> ExitCode {
             print!("{output}");
             ExitCode::SUCCESS
         }
+        Err(CliError::Exit { code, output }) => {
+            print!("{output}");
+            ExitCode::from(code)
+        }
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::FAILURE
@@ -380,6 +390,7 @@ pub fn execute(cli: Cli) -> Result<String, CliError> {
         Command::Quick(args) => quick::cmd_quick(args, json_output),
         Command::Version => setup::cmd_version(json_output),
         Command::Setup(args) => setup::cmd_setup(&args, json_output),
+        Command::Doctor => onboarding::cmd_doctor(json_output),
     }
 }
 
