@@ -6,8 +6,10 @@ returns a verified receipt. Each recipe accepts an `options` object.
 
 ## How to run a skill
 
-Skills are exposed over MCP as prompts and through the `recipe_run` tool (there
-is no separate CLI recipe subcommand; the CLI composes the same ops directly):
+Skills are exposed over MCP as prompts, through the `recipe_run` tool, and
+through the CLI (`chamfer recipe list`, `chamfer recipe run <BUNDLE> <name> [--options JSON]`).
+Discover tools and schemas with `chamfer tool list` / `chamfer tool schema <name>`
+and call any tool with `chamfer tool call`; every path runs the same op bus:
 
 ```json
 {
