@@ -44,6 +44,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[path = "m6_tools.rs"]
+mod m6_tools;
+
 /// Maximum frame dimension accepted by `render_frame`.
 pub const MAX_FRAME_DIM: u32 = 4096;
 /// Maximum pixel count accepted by `render_frame`.
@@ -61,6 +64,7 @@ const TRANSITION_KINDS: &[&str] = &[
     "dip_to_white",
     "wipe",
     "slide",
+    "push",
     "zoom",
 ];
 
@@ -306,6 +310,7 @@ pub fn call_tool(
         authorize_mode(actor, tool, class)?;
         authorize_scopes(actor, class, tool)?;
         let args = normalize_args(args)?;
+        m6_tools::preflight_locks(session, actor, tool, &args)?;
         let data = dispatch(session, actor, tool, &args)?;
         Ok(ToolOutput {
             tool: tool.to_owned(),
@@ -351,7 +356,7 @@ fn dispatch(
     args: &Args,
 ) -> Result<Value, ToolError> {
     match tool {
-        "capabilities" => tool_capabilities(),
+        "capabilities" => tool_capabilities(Some(session)),
         "project_summary" => tool_project_summary(session),
         "timeline_get" => tool_timeline_get(session, actor, args),
         "clip_get" => tool_clip_get(session, actor, args),
@@ -381,19 +386,40 @@ fn dispatch(
         "job_status" => tool_job_status(session, args),
         "job_cancel" => tool_job_cancel(session, args),
         "recipe_run" => tool_recipe_run(session, actor, args),
-        other => Err(ToolError::invalid(format!("unknown tool '{other}'"))),
+        other => match m6_tools::dispatch(session, actor, other, args)? {
+            Some(value) => Ok(value),
+            None => Err(ToolError::invalid(format!("unknown tool '{other}'"))),
+        },
     }
 }
 
 // ---------------------------------------------------------------- read tools
 
-fn tool_capabilities() -> Result<Value, ToolError> {
+fn tool_capabilities(session: Option<&Arc<ProjectSession>>) -> Result<Value, ToolError> {
     let mut effects: Vec<String> = EFFECT_KINDS.iter().map(|kind| (*kind).to_owned()).collect();
     effects.extend(
-        ["audio.gain", "audio.pan", "audio.fades", "audio.duck"]
-            .iter()
-            .map(|kind| (*kind).to_owned()),
+        [
+            "audio.gain",
+            "audio.pan",
+            "audio.fades",
+            "audio.duck",
+            "audio.eq",
+            "audio.compressor",
+            "audio.noise_reduction",
+            "audio.gate",
+        ]
+        .iter()
+        .map(|kind| (*kind).to_owned()),
     );
+    let mut plugin_effects = Vec::new();
+    if let Some(session) = session {
+        plugin_effects = session.plugins.effect_kinds();
+        for kind in &plugin_effects {
+            if !effects.contains(kind) {
+                effects.push(kind.clone());
+            }
+        }
+    }
     Ok(json!({
         "server": {"name": "chamferd", "version": env!("CARGO_PKG_VERSION")},
         "model_schema_version": chamfer_model::MODEL_SCHEMA_VERSION,
@@ -425,6 +451,20 @@ fn tool_capabilities() -> Result<Value, ToolError> {
             "max_import_files": MAX_IMPORT_FILES
         },
         "analysis": chamfer_index::analysis_schemas(),
+        "plugins": plugin_effects,
+        "features": [
+            "branches",
+            "locks",
+            "agent_undo",
+            "keyframe_curves",
+            "scopes",
+            "lut_management",
+            "audio_dsp",
+            "plugins",
+            "visual_search",
+            "subject_tracking"
+        ],
+        "interchange": ["otio", "edl", "fcpxml", "fcpxml_xml"],
         "tools": crate::mcp::TOOL_NAMES
     }))
 }
@@ -1937,6 +1977,7 @@ fn tool_op_apply(
         return Err(stale_error(current, base_revision));
     }
     let ops = parse_ops(args, actor, &project)?;
+    session.check_locks(&actor.name, &crate::locks::resources_for_ops(&ops))?;
 
     if should_propose(actor, "op_apply") {
         let projection = preview_projection(&project, base_revision, &ops)?;
@@ -2027,8 +2068,10 @@ fn op_type_name(op: &Op) -> &'static str {
         Op::MoveClip { .. } => "move_clip",
         Op::AddEffect { .. } => "add_effect",
         Op::RemoveEffect { .. } => "remove_effect",
+        Op::UpdateEffect { .. } => "update_effect",
         Op::AddKeyframe { .. } => "add_keyframe",
         Op::RemoveKeyframe { .. } => "remove_keyframe",
+        Op::UpdateKeyframe { .. } => "update_keyframe",
         Op::AddCaption { .. } => "add_caption",
         Op::RemoveCaption { .. } => "remove_caption",
         Op::AddTransition { .. } => "add_transition",
@@ -2053,6 +2096,14 @@ fn tool_undo(
             return Err(stale_error(current, provided));
         }
     }
+    let actor_filter = arg_str(args, "actor_filter").or_else(|| {
+        (arg_str(args, "scope").as_deref() == Some("actor")).then(|| actor.name.clone())
+    });
+    if let Some(filter) = actor_filter {
+        drop(bundle);
+        return m6_tools::tool_undo_actor(session, actor, args, &filter);
+    }
+    session.check_locks(&actor.name, &["project".to_owned()])?;
     let before = bundle.project().clone();
     let receipt = bundle.undo().map_err(|err| match err {
         chamfer_store::StoreError::Engine(chamfer_ops::OpError::NothingToUndo) => {
@@ -4053,6 +4104,7 @@ fn tool_recipe_run(
         if let Some(sequence) = project.sequence() {
             actor.check_sequence(sequence.id.as_str())?;
         }
+        session.check_locks(&actor.name, &crate::locks::resources_for_ops(&batch.ops))?;
     }
 
     if should_propose(actor, "recipe_run") {
