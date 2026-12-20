@@ -52,7 +52,9 @@ impl ApiError {
             "not_found" | "job_not_found" | "analysis_missing" | "nothing_to_undo" => {
                 StatusCode::NOT_FOUND
             }
-            "stale_revision" | "confirmation_required" | "qc_failed" => StatusCode::CONFLICT,
+            "stale_revision" | "confirmation_required" | "qc_failed" | "locked" => {
+                StatusCode::CONFLICT
+            }
             "invalid_request" | "validation_failed" | "unknown_recipe" => StatusCode::BAD_REQUEST,
             "out_of_range" | "too_large" => StatusCode::UNPROCESSABLE_ENTITY,
             "media_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
@@ -540,6 +542,8 @@ async fn ws_loop(mut socket: WebSocket, session: Arc<ProjectSession>, actor: Act
         "mode": actor.mode
     });
     if !ws_send(&mut socket, &hello).await {
+        session.release_locks_for(&actor.name);
+        session.update_presence(&actor.name, actor.mode, None, None);
         return;
     }
     let mut events = session.events.subscribe();
@@ -550,6 +554,7 @@ async fn ws_loop(mut socket: WebSocket, session: Arc<ProjectSession>, actor: Act
     )
     .await
     {
+        session.release_locks_for(&actor.name);
         return;
     }
     loop {
@@ -614,6 +619,9 @@ async fn ws_loop(mut socket: WebSocket, session: Arc<ProjectSession>, actor: Act
             }
         }
     }
+    // A disconnected client releases every lease it held (M6-02).
+    session.release_locks_for(&actor.name);
+    session.update_presence(&actor.name, actor.mode, None, None);
 }
 
 async fn admin_revoke(
