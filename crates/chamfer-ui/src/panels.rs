@@ -134,6 +134,13 @@ pub fn top_bar(app: &mut ChamferApp, ui: &mut Ui) {
                     if ui.small_button("Open").clicked() {
                         app.lifecycle.show_open = true;
                     }
+                    if ui
+                        .small_button("Quick")
+                        .on_hover_text("One command from a rushes folder to a finished short")
+                        .clicked()
+                    {
+                        app.lifecycle.show_quick = true;
+                    }
                     if app.is_open() {
                         if let Ok(backend) = app.backend.clone().ok_or(()) {
                             let port = backend
@@ -1858,6 +1865,78 @@ pub fn dialogs(app: &mut ChamferApp, ctx: &egui::Context) {
                 app.last_error = Some(format!("{}: {}", err.code, err.message));
             }
         }
+    }
+
+    // ---- Quick short dialog ----
+    if app.lifecycle.show_quick {
+        let mut open = app.lifecycle.show_quick;
+        let mut run = false;
+        egui::Window::new("Quick short")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Rushes folder -> captioned vertical short, variants, captions, loudness, and QC",
+                    )
+                    .small()
+                    .color(theme::MUTED),
+                );
+                egui::Grid::new("quick_short_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Rushes folder");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.lifecycle.quick_rushes)
+                                .hint_text("C:/footage/rushes")
+                                .desired_width(320.0),
+                        );
+                        ui.end_row();
+                        ui.label("Music");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.lifecycle.quick_music)
+                                .hint_text("optional, default first audio in rushes")
+                                .desired_width(320.0),
+                        );
+                        ui.end_row();
+                        ui.label("Brief");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.lifecycle.quick_brief)
+                                .hint_text("optional, default rushes/brief.txt")
+                                .desired_width(320.0),
+                        );
+                        ui.end_row();
+                        ui.label("Output folder");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.lifecycle.quick_output_dir)
+                                .hint_text("optional, default <rushes>/quick-output")
+                                .desired_width(320.0),
+                        );
+                        ui.end_row();
+                        ui.label("Scale");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.lifecycle.quick_scale)
+                                .desired_width(60.0),
+                        );
+                        ui.end_row();
+                    });
+                ui.label(
+                    RichText::new(
+                        "Runs import, analysis, the shortform recipe, captions, loudness, variants, and QC through the shared tool bus.",
+                    )
+                    .small()
+                    .color(theme::MUTED),
+                );
+                if ui.button("Run quick").clicked() {
+                    run = true;
+                }
+            });
+        if run {
+            app.run_quick();
+        }
+        app.lifecycle.show_quick = open && app.lifecycle.show_quick;
     }
 
     // ---- Export dialog ----
