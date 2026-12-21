@@ -15,6 +15,7 @@ pub mod luts;
 pub mod manifest;
 pub mod qc;
 pub mod render;
+pub mod segment_cache;
 
 pub use error::RenderError;
 pub use eval::{
@@ -34,3 +35,6 @@ pub use qc::{
     QC_SCHEMA_VERSION,
 };
 pub use render::{transition_plan, FrameRenderer};
+pub use segment_cache::{
+    chunk_cache_key, segment_cache_dir, SegmentEncodeSpec, SEGMENT_CACHE_SCHEMA_VERSION,
+};
