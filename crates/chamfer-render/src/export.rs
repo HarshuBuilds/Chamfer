@@ -8,6 +8,7 @@ use crate::qc::{
     QcConfig, QcEvaluation, QcFinding, QcMetrics, QcReport, QcSummary, QC_SCHEMA_VERSION,
 };
 use crate::render::FrameRenderer;
+use crate::segment_cache::{chunk_cache_key, segment_cache_dir, SegmentEncodeSpec};
 use chamfer_audio::{ticks_to_samples, AudioBuffer};
 use chamfer_media::{EncodeJob, EncoderChoice, Frame, PixelFormat};
 use chamfer_model::TrackKind;
@@ -129,6 +130,12 @@ pub struct ExportResult {
     pub qc_report_path: PathBuf,
     /// Path where `export_manifest.json` was written (M6-15).
     pub manifest_path: PathBuf,
+    /// Number of encoded chunks in a chunked export (0 for direct exports).
+    pub segments_total: u64,
+    /// Chunks served from the content-keyed segment cache (M6-16).
+    pub segments_reused: u64,
+    /// Chunks encoded in this export (M6-16).
+    pub segments_encoded: u64,
 }
 
 fn sibling_hidden(output: &Path, suffix: &str) -> PathBuf {
@@ -186,6 +193,46 @@ fn export_crash_point(name: &str) {
     #[cfg(not(debug_assertions))]
     {
         let _ = name;
+    }
+}
+
+fn cache_hit(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
+/// Best-effort move of a freshly encoded chunk temp file into the
+/// content-keyed segment cache. Returns the path to concatenate: the cache
+/// entry on success, or the original temp file when the cache is unavailable.
+fn store_cached_segment(temp: &Path, cache_path: &Path) -> PathBuf {
+    if cache_hit(cache_path) {
+        return cache_path.to_path_buf();
+    }
+    let Some(cache_dir) = cache_path.parent() else {
+        return temp.to_path_buf();
+    };
+    if !cache_dir.as_os_str().is_empty() && std::fs::create_dir_all(cache_dir).is_err() {
+        return temp.to_path_buf();
+    }
+    if std::fs::rename(temp, cache_path).is_ok() {
+        return cache_path.to_path_buf();
+    }
+    // Cross-volume rename (or a concurrent writer): stage a copy inside the
+    // cache directory and atomically rename it into place.
+    let name = cache_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("segment.mp4");
+    let staging = cache_dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut stored =
+        std::fs::copy(temp, &staging).is_ok() && std::fs::rename(&staging, cache_path).is_ok();
+    if !stored {
+        let _ = std::fs::remove_file(&staging);
+        stored = cache_hit(cache_path);
+    }
+    if stored {
+        cache_path.to_path_buf()
+    } else {
+        temp.to_path_buf()
     }
 }
 
@@ -308,6 +355,9 @@ where
         _ => Vec::new(),
     };
     let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
+    let mut segments_total = 0u64;
+    let mut segments_reused = 0u64;
+    let mut segments_encoded = 0u64;
 
     let result = (|| -> Result<ExportResult, RenderError> {
         // 1. Offline audio mix to float WAV.
@@ -377,9 +427,64 @@ where
         let qc_step = frame_step(total_frames, settings.qc_config.max_sampled_frames);
         let chunk_size = settings.chunk_frames.unwrap_or(0);
         if chunk_size > 0 && total_frames > chunk_size {
+            let encoder_identity = renderer.backend().encoder_identity(settings.encoder)?;
+            let segment_spec = SegmentEncodeSpec {
+                width,
+                height,
+                frame_rate: sequence.frame_rate,
+                crf: settings.crf.unwrap_or(20),
+                encoder: encoder_identity,
+                renderer: renderer_name.to_owned(),
+            };
+            let cache_dir = segment_cache_dir(renderer.base_dir(), &output_path);
+            let mut segment_paths: Vec<PathBuf> = Vec::with_capacity(chunk_paths.len());
             for (chunk_index, chunk_path) in chunk_paths.iter().enumerate() {
                 let chunk_start = frames_done;
                 let chunk_end = (chunk_start + chunk_size).min(total_frames);
+                segments_total += 1;
+                let key = chunk_cache_key(
+                    project,
+                    sequence,
+                    renderer.base_dir(),
+                    start_frame,
+                    chunk_start,
+                    chunk_end,
+                    &segment_spec,
+                )?;
+                let cache_path = cache_dir.join(format!("{key}.mp4"));
+                if cache_hit(&cache_path) {
+                    segments_reused += 1;
+                    segment_paths.push(cache_path);
+                    for local in chunk_start..chunk_end {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err(RenderError::Cancelled);
+                        }
+                        // Re-render only QC sample frames so a warm export reports
+                        // the same QC findings as a cold export.
+                        if settings.qc && local % qc_step == 0 {
+                            let frame_time = sequence
+                                .frame_rate
+                                .frame_to_ticks(start_frame + local as i64)?;
+                            let frame = render_frame(renderer, project, sequence, frame_time)?;
+                            qc_samples.push(FrameSample::from_rgba(
+                                (start_frame + local as i64) as u64,
+                                frame_time.get(),
+                                frame.width,
+                                frame.height,
+                                &frame.data,
+                            ));
+                        }
+                        frames_done += 1;
+                        on_progress(&ExportProgress {
+                            stage: ExportStage::Video,
+                            frames_done,
+                            total_frames,
+                            fraction: frames_done as f32 / total_frames as f32,
+                        });
+                    }
+                    continue;
+                }
+                segments_encoded += 1;
                 let job = EncodeJob {
                     output_path: chunk_path.clone(),
                     width,
@@ -423,6 +528,7 @@ where
                     });
                 }
                 encoder.finish()?;
+                segment_paths.push(store_cached_segment(chunk_path, &cache_path));
                 let _ = chunk_index;
             }
             if cancel.load(Ordering::Relaxed) {
@@ -435,7 +541,7 @@ where
                 fraction: frames_done as f32 / total_frames as f32,
             });
             renderer.backend().concat_segments(
-                &chunk_paths,
+                &segment_paths,
                 Some(audio_path.as_path()),
                 &temp_output,
             )?;
@@ -606,6 +712,9 @@ where
             qc,
             qc_report_path,
             manifest_path: PathBuf::new(),
+            segments_total,
+            segments_reused,
+            segments_encoded,
         };
         let manifest_path = crate::manifest::write_export_manifest(
             &output_path,
