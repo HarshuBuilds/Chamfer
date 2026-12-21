@@ -34,3 +34,6 @@ or `timebase`+`ntsc` (FCP7 XML).
 
 Tests: `cargo test -p chamfer-cli --test m6_interchange` covers all three
 formats plus malformed-document rejection.
+
+For why AAF, OMF, and `.prproj` are not part of the exchange set, see
+[interop-demand.md](interop-demand.md).
