@@ -73,6 +73,19 @@ API.
   compositor.
 - `--chunk-frames` encodes in chunks and concatenates; a failed or cancelled
   export never replaces an existing output (see [recovery.md](recovery.md)).
+  Chunked exports also use a content-keyed segment cache (ADR-022): unchanged
+  chunks are reused from `<bundle>/cache/segments/<sha256>.mp4` (or
+  `<output folder>/.chamfer-cache/segments` when no bundle directory is known),
+  keyed by encode settings, resolved encoder identity, renderer, and the
+  evaluated plans and media fingerprints of every frame in the chunk. Editing
+  one clip re-encodes only the affected chunks; changing CRF, encoder, media,
+  or timeline content invalidates the affected entries. Cache entries are
+  immutable and safe to delete at any time. JSON export output reports
+  `segments_total`, `segments_reused`, and `segments_encoded` (0 for
+  non-chunked exports), and human output prints a `segments:` line for chunked
+  exports. Warm exports are byte-identical to cold exports with a deterministic
+  encoder such as `--encoder software` (`libx264`) and `--renderer cpu`; see
+  [benchmarks/m6-segments.md](benchmarks/m6-segments.md).
 - Every export (CLI, agent tools, variants, quick) writes
   `export_manifest.json` beside the output: source bundle `revision`, a SHA-256
   of the rendered timeline, SHA-256 hashes of referenced asset descriptors, the
