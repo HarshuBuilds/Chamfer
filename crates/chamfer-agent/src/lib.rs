@@ -8,6 +8,7 @@
 pub mod audit;
 pub mod batch;
 pub mod demo;
+pub mod directing;
 pub mod error;
 pub mod jobs;
 pub mod locks;
