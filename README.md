@@ -10,17 +10,33 @@
 
 ## One-liner
 
-A video editor built around one idea: **an agent should be able to work like an editor, not like a chatbot that produces a finished file.**
+**An agent should be able to work like an editor, not like a chatbot that produces a finished file.**
+
+## 30-second demo
+
+From a folder of rushes (at least one video with audio; optionally a separate music file and `brief.txt`) to a captioned, loudness-normalized vertical short with three aspect-ratio variants, SRT/VTT captions, QC, and an integrity manifest:
+
+```powershell
+# After `cargo build -p chamfer` the binary is target\debug\chamfer.exe (or install the release build).
+chamfer quick .\rushes                     # -> .\rushes\quick-output\quick-short.chamfer + renders + reports
+chamfer verify .\rushes\quick-output\quick-short.chamfer `
+  --export .\rushes\quick-output\quick-short-vertical.mp4
+```
+
+`quick` scans the rushes, imports and analyzes them, cuts a short, reframes to 9:16, adds captions and ducked music, normalizes loudness, exports the vertical cut plus `16:9`, `1:1`, and `4:5` variants, runs QC, and writes `quick_report.json` and `export_manifest.json`. Add `--plan` to print the deterministic plan without rendering, or `--scale 0.2` for a fast low-resolution test. `verify` checks the MP4's size and SHA-256, the timeline and asset hashes, and the recorded QC without re-rendering (exits 1 on a tampered output or a changed timeline). You can also open `quick-short.chamfer` in the desktop app (`chamfer --project .\rushes\quick-output\quick-short.chamfer`).
 
 ## Status
 
-**M6 Depth implemented on `deepai-code/m6-depth-complete` (PR #10 open for merge).** M0–M4 are done: the engine, wgpu compositor, agent/MCP surface, desktop app, and short-form workflows (local analysis, filler/silence cutting, captions, 9:16 reframe, beat sync, ducking, loudness normalization, multi-aspect variants). M5 is nearly complete: Windows alpha packaging (portable ZIP + per-user MSI, FFmpeg setup check/downloader, version info), the Windows QA matrix, offline media relink, crash-safe exports/bundles, and QC gates — only the 10-tester program (M5-09) remains blocked. M6 adds branches/versions, multi-agent locks/leases, keyframe curve editing, color grading depth (scopes, wheels, curves, managed LUTs), audio DSP (EQ, compressor, noise reduction, richer ducking), macOS/Linux CI parity, EDL/FCPXML/FCP7 interchange, a plugin/skill SDK, visual search + subject tracking, and the alternate-frontend decision (ADR-020 keeps egui). The M4 gate demo (rushes + brief + music → captioned 60-second vertical cut + three variants) is in [docs/demos/m4-gate.md](docs/demos/m4-gate.md); the Windows QA record is in [docs/qa/windows-alpha.md](docs/qa/windows-alpha.md).
+**Pre-release alpha (v0.1.0-alpha). M0—M4 and M6 depth (M6-01..M6-10) are complete; the product-parity wave M6-13..M6-20 is complete on `deepai-code/m6-product-parity`.** M0–M4 cover the engine, wgpu compositor, agent/MCP surface, desktop app, and short-form workflows (local analysis, filler/silence cutting, captions, 9:16 reframe, beat sync, ducking, loudness normalization, multi-aspect variants). M5 is complete except the external 10-tester program (M5-09), which is blocked on real testers: Windows alpha packaging (portable ZIP + per-user MSI, FFmpeg setup check/downloader, version info), the Windows QA matrix, offline media relink, crash-safe exports/bundles, and QC gates. M6 depth (merged) adds branches/versions, multi-agent locks/leases, keyframe curve editing, color grading depth (scopes, wheels, curves, managed LUTs), audio DSP (EQ, compressor, noise reduction, richer ducking), macOS/Linux CI parity, EDL/FCPXML/FCP7 interchange, a plugin/skill SDK, visual search + subject tracking, and the alternate-frontend decision (ADR-020 keeps egui).
+
+On `deepai-code/m6-product-parity` the product-parity wave adds CLI parity for every agent tool and recipe (`chamfer tool`, `recipe`, `analysis`, `captions`, `jobs`, `variants`, `loudness`, `relink`), one-command `chamfer quick` plus a desktop **Quick** button, onboarding (`chamfer setup mcp` for Claude/Cursor/VS Code, `chamfer setup whisper`, `chamfer doctor`), export manifests with `chamfer verify`, a content-keyed export segment cache that reuses unchanged chunks on chunked exports, sequential non-atomic batch calls (MCP `tools/batch`, HTTP `POST /v1/projects/{project}/tools/batch`, CLI `tool batch --file`) with per-call results and stop-on-error, and the desktop command palette (`Ctrl+K` or **Palette**) covering UI actions and every agent tool with disabled reasons, persistent rebindable shortcuts (`shortcuts.json`), and **Copy CLI** / **Copy MCP** for each run action. External-NLE validation (M6-11) and the tester program (M5-09) remain blocked; the alternate-frontend prototype (M6-12) is deferred. The M4 gate demo (rushes + brief + music → captioned 60-second vertical cut + three variants) is in [docs/demos/m4-gate.md](docs/demos/m4-gate.md); the Windows QA record is in [docs/qa/windows-alpha.md](docs/qa/windows-alpha.md).
 
 - **Alpha release notes (v0.1.0-alpha):** [docs/release-notes/v0.1.0-alpha.md](docs/release-notes/v0.1.0-alpha.md) · **Feedback:** [GitHub Issues](https://github.com/HarshuBuilds/Chamfer/issues/new/choose)
 - **Start here (install → first export):** [docs/getting-started.md](docs/getting-started.md)
 - **Windows install, FFmpeg setup, packaging:** [docs/windows-install.md](docs/windows-install.md)
 - **MCP setup for agents:** [docs/mcp-setup.md](docs/mcp-setup.md)
 - **CLI reference:** [docs/cli-reference.md](docs/cli-reference.md)
+- **Desktop command palette, shortcuts, Copy as CLI/MCP:** [docs/command-palette.md](docs/command-palette.md)
 - **Built-in skills (recipes):** [docs/skills/README.md](docs/skills/README.md)
 - **Short-form workflow guide:** [docs/shortform-workflows.md](docs/shortform-workflows.md)
 - **Troubleshooting:** [docs/troubleshooting.md](docs/troubleshooting.md)
@@ -46,6 +62,19 @@ Chamfer is built from the protocol up for **multiple editors — human and machi
 - Humans and agents use the same operations and the same undo history.
 - Agents can inspect the timeline compactly, dry-run a change, apply it, verify it, and render a frame to see the result.
 - A human can watch an agent edit live, take over, undo the agent's batch, or approve a proposed plan.
+
+## For humans
+
+- **Desktop app:** run `chamfer` (or `chamfer --project <bundle>`) for the egui timeline, live preview, media bin, inspector, activity feed, render queue, and an always-visible **Quick** button. Open a project, edit, preview, export, and check QC; watch agents work live, approve or reject suggestions, or undo an agent's last batch without losing your own edits.
+- **CLI:** the same engine headless — `chamfer init` / `import` / `add-clip` / `export`, one-command `chamfer quick <rushes>`, `chamfer verify` for export integrity, `chamfer qc`, `chamfer render-frame`, `chamfer contact-sheet`, and EDL/FCPXML/FCP7/OTIO interchange.
+- **Start here:** [docs/getting-started.md](docs/getting-started.md) (install → first export) · [docs/cli-reference.md](docs/cli-reference.md) · [docs/shortform-workflows.md](docs/shortform-workflows.md) · [docs/windows-install.md](docs/windows-install.md) · [docs/troubleshooting.md](docs/troubleshooting.md)
+
+## For agents
+
+- **MCP server:** `chamferd --project <bundle> --mcp-stdio` speaks MCP over stdio (or HTTP on `127.0.0.1`), exposing 54 tools, 9 recipe prompts, and project resources through the same permission, audit, and op-bus path as every other client (ADR-013/014).
+- **Wire it up in one command:** `chamfer setup mcp --client claude|cursor|vscode` prints or merges a ready client config (`--print` writes nothing), and `chamfer doctor` checks FFmpeg, whisper, and daemon setup. Details: [docs/mcp-setup.md](docs/mcp-setup.md).
+- **Safe editing loop:** read compact state (`timeline_get`, `project_summary`), dry-run (`op_preview`), apply atomically (`op_apply`, receipts with read-back verification), then render or check (`render_frame`, `render_start`, `chamfer verify`). Modes `read_only`/`suggest`/`edit`/`autopilot`, scopes, allowlists, and per-project audit logs bound what an agent can change; built-in recipes live in [docs/skills/README.md](docs/skills/README.md).
+- **CLI parity:** `chamfer tool list|schema|call`, `chamfer recipe list|run`, and typed wrappers (`analysis`, `captions`, `jobs`, `variants`, `loudness`, `relink`) expose the same surface to scripts and CI.
 
 ## Quick stats (v1 targets)
 
@@ -114,7 +143,8 @@ Chamfer is built from the protocol up for **multiple editors — human and machi
 - 1080p landscape and 1080×1920 vertical
 - 720p proxy for fast scrubbing
 - Deterministic rendering: same document + same time = same frame
-- Chunked, resumable export with progress and cancel
+- Chunked export with progress, cancel, and atomic publish (failed exports never replace an existing output)
+- `export_manifest.json` integrity manifest beside every export (timeline/asset hashes, settings, output SHA-256, QC) checked by `chamfer verify`
 - Interchange: OpenTimelineIO JSON, CMX3600 EDL, FCPXML 1.9, and FCP7 XML (export + parse)
 
 ### Project bundle
@@ -151,27 +181,27 @@ chamfer/
     chamfer-store/         # project bundle, autosave, crash journal, migrations
     chamfer-media/         # FFmpeg sidecar, probe, decode, encode, proxies, thumbnails
     chamfer-compositor/    # wgpu render graph, effects, text, transitions
-    chamfer-audio/         # decode/resample/mix, loudness, cpal output
+    chamfer-audio/         # mix, loudness, ducking, EQ/compressor/noise-reduction DSP
     chamfer-index/         # transcripts, scenes, beats, search, embeddings
-    chamfer-render/        # frame cache, preview, export jobs, QC
-    chamfer-agent/         # MCP tools, permissions, receipts, skills, locks
+    chamfer-render/        # frame eval, export, QC, export manifests, curves/LUTs
+    chamfer-agent/         # MCP tools, permissions, receipts, skills, quick, locks
     chamfer-plugin/        # plugin manifests, registry, skill packages
     chamfer-server/        # axum HTTP/WS, sessions, auth, presence
-    chamfer-ui/            # egui panels, timeline widget, preview
-    chamfer-cli/           # CLI client + headless commands, interchange
+    chamfer-ui/            # egui panels, timeline widget, preview, Quick dialog
+    chamfer-cli/           # CLI client/headless commands, tool parity, quick, onboarding
   apps/
-    chamfer/               # desktop binary (engine + server + UI)
-    chamferd/              # headless daemon
-  docs/                    # ADRs, guides, skills, demos
+    chamfer/               # desktop binary (engine + server + UI) and CLI entry
+    chamferd/              # headless daemon (HTTP/WS + MCP stdio)
+  docs/                    # guides, skills, QA records, demos
   plugins/                 # sample plugin manifests
   scripts/                 # repo automation
-  skills/                 # built-in recipes
-  tests/                   # integration tests, golden frames, fixtures
+  skills/                  # user skill package workspace (built-in recipes in docs/skills)
+  tests/                   # golden frames and fixtures
 ```
 
 ## Building
 
-The Cargo workspace builds today with Rust stable (edition 2021). Planned requirements and current scope:
+The Cargo workspace builds with Rust stable (edition 2021). Requirements and current scope:
 
 - Rust stable (edition 2021)
 - FFmpeg and ffprobe on `PATH` (required for media import, rendering, and export)
@@ -186,9 +216,14 @@ cargo test --workspace
 cargo test -p chamfer --test m6_cross_platform   # core edit/export smoke test
 cargo deny check
 
-# Try the CLI (M0 edit commands + M1 render commands)
+# Try the CLI
 target\debug\chamfer --help
 target\debug\chamfer init Sample.chamfer --name "Sample" --fps 30
+
+# Agent parity from the CLI: tool catalog, recipes, onboarding
+target\debug\chamfer tool list
+target\debug\chamfer setup mcp --client claude --print
+target\debug\chamfer doctor
 
 # Headless daemon: HTTP + WebSocket, or MCP over stdio
 target\debug\chamferd --create Daemon.chamfer --name "Demo" --port 0 --actor editor:edit:dev-token

@@ -59,6 +59,15 @@ path.
   start of the next export to the same target.
 - A failure or cancellation before rename removes the temp WAV, chunks, and
   temp MP4; it does not delete an existing good output.
+- Chunked exports store finished chunks in the content-keyed segment cache
+  (ADR-022) by atomically renaming the completed chunk temp into
+  `<bundle>/cache/segments/<sha256>.mp4` (cross-volume copies stage a hidden
+  temp inside the cache directory and rename it into place). A chunk that
+  finished before a cancel or failure stays valid in the cache and is reused
+  by the next export; partial chunks are never stored, and a cache directory
+  that cannot be written falls back to the normal temp-chunk concat. Cache
+  entries are immutable and deleting `cache/segments` (or `.chamfer-cache`) is
+  always safe.
 - A kill after the rename (`after_rename`) leaves a complete, probeable MP4;
   only the QC report may be missing and a re-export regenerates it.
 

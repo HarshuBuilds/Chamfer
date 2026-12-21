@@ -6,13 +6,18 @@
 
 pub mod interchange;
 pub mod m1;
+pub mod onboarding;
 pub mod otio;
+pub mod parity;
+pub mod quick;
 pub mod setup;
+pub mod verify;
 
 pub use m1::{
     CaptionAddArgs, ContactSheetArgs, EffectAddArgs, ExportArgs, KeyframeAddArgs, QcArgs,
     RenderFrameArgs, TrackAudioArgs, TransitionAddArgs,
 };
+pub use verify::VerifyArgs;
 
 use chamfer_media::{FfmpegBackend, MediaBackend};
 use chamfer_model::{Asset, AssetId, AssetKind, Clip, ClipId, Project, Resolution, TrackId};
@@ -66,6 +71,17 @@ pub enum CliError {
     Model(#[from] chamfer_model::ModelError),
     #[error(transparent)]
     Render(#[from] chamfer_render::RenderError),
+    #[error(transparent)]
+    Agent(#[from] chamfer_agent::ToolError),
+    #[error("job '{job_id}' ended with status {status}: {message}")]
+    JobFailed {
+        job_id: String,
+        status: String,
+        message: String,
+    },
+    /// A command finished with an unhealthy report but still has output to print.
+    #[error("command reported failure (exit code {code})")]
+    Exit { code: u8, output: String },
 }
 
 impl From<StoreError> for CliError {
@@ -145,10 +161,32 @@ pub enum Command {
     Export(ExportArgs),
     /// Run the QC engine and write `qc_report.json`.
     Qc(QcArgs),
+    /// Verify an export against `export_manifest.json` and the current bundle.
+    Verify(VerifyArgs),
+    /// Agent tool surface: list, describe, and call tools through the shared bus.
+    Tool(parity::ToolArgs),
+    /// Built-in skill recipes: list and run.
+    Recipe(parity::RecipeArgs),
+    /// Analysis jobs: start, status, or cancel indexed analysis.
+    Analysis(parity::AnalysisArgs),
+    /// Timeline captions as SRT/VTT: export or import.
+    Captions(parity::CaptionsArgs),
+    /// Durable render jobs: list, status, cancel, or wait.
+    Jobs(parity::JobsArgs),
+    /// Queue platform variants (16:9, 9:16, 1:1, 4:5) with cover reframing.
+    Variants(parity::VariantsArgs),
+    /// Measure EBU R128 integrated loudness and true peak of the mix.
+    Loudness(parity::LoudnessArgs),
+    /// List missing media or relink offline assets by path or folder.
+    Relink(parity::RelinkArgs),
+    /// One command from a rushes folder to a captioned, QC'd vertical short.
+    Quick(quick::QuickArgs),
     /// Print version, build, target, and FFmpeg information.
     Version,
-    /// Check or install the FFmpeg sidecar.
+    /// Check or install the FFmpeg sidecar, MCP client config, or whisper model.
     Setup(setup::SetupArgs),
+    /// Diagnose FFmpeg, whisper, MCP daemon, and environment health.
+    Doctor,
 }
 
 #[derive(Debug, Args)]
@@ -295,6 +333,10 @@ pub fn run_cli() -> ExitCode {
             print!("{output}");
             ExitCode::SUCCESS
         }
+        Err(CliError::Exit { code, output }) => {
+            print!("{output}");
+            ExitCode::from(code)
+        }
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::FAILURE
@@ -341,12 +383,23 @@ pub fn execute(cli: Cli) -> Result<String, CliError> {
         Command::ContactSheet(args) => m1::cmd_contact_sheet(args, json_output),
         Command::Export(args) => m1::cmd_export(args, json_output),
         Command::Qc(args) => m1::cmd_qc(args, json_output),
+        Command::Verify(args) => verify::cmd_verify(args, json_output),
+        Command::Tool(args) => parity::cmd_tool(args, json_output),
+        Command::Recipe(args) => parity::cmd_recipe(args, json_output),
+        Command::Analysis(args) => parity::cmd_analysis(args, json_output),
+        Command::Captions(args) => parity::cmd_captions(args, json_output),
+        Command::Jobs(args) => parity::cmd_jobs(args, json_output),
+        Command::Variants(args) => parity::cmd_variants(args, json_output),
+        Command::Loudness(args) => parity::cmd_loudness(args, json_output),
+        Command::Relink(args) => parity::cmd_relink(args, json_output),
+        Command::Quick(args) => quick::cmd_quick(args, json_output),
         Command::Version => setup::cmd_version(json_output),
         Command::Setup(args) => setup::cmd_setup(&args, json_output),
+        Command::Doctor => onboarding::cmd_doctor(json_output),
     }
 }
 
-fn json_text(value: &Value) -> Result<String, CliError> {
+pub(crate) fn json_text(value: &Value) -> Result<String, CliError> {
     let mut text = serde_json::to_string_pretty(value)?;
     text.push('\n');
     Ok(text)
@@ -380,7 +433,7 @@ fn kind_from_path(path: &Path) -> AssetKind {
 ///
 /// Accepted forms: `<n>s` or `<n.ns>s` (seconds), `<n>ms`, `<n>t` (ticks), a
 /// bare integer (ticks), or `HH:MM:SS:FF` in the project frame rate.
-fn parse_time(input: &str, frame_rate: FrameRate) -> Result<Tick, CliError> {
+pub(crate) fn parse_time(input: &str, frame_rate: FrameRate) -> Result<Tick, CliError> {
     let s = input.trim();
     if s.is_empty() {
         return Err(CliError::InvalidTime(input.to_owned()));

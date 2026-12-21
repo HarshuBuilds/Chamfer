@@ -3,7 +3,10 @@
 Chamfer exposes the same 54 tools over MCP (stdio and streamable HTTP), HTTP,
 WebSocket, and the CLI. All surfaces submit typed operations through one
 command bus with permission checks, atomic batches, read-back receipts, and a
-shared undo history.
+shared undo history. MCP also exposes `tools/batch` (and HTTP
+`POST /v1/projects/{project}/tools/batch`), which runs several tool calls in
+one request with per-call results and stop-on-error; see
+[Batched tool calls](#batched-tool-calls).
 
 ## Prerequisites
 
@@ -15,6 +18,52 @@ shared undo history.
    - Portable ZIP: `<extracted folder>\chamferd.exe`
    - Source build: `target\release\chamferd.exe`
 3. Choose the project bundle path and a folder allowlist for media access.
+
+## One-command client setup: `chamfer setup mcp`
+
+Instead of editing client config by hand, generate (or merge) the MCP server
+entry with the CLI:
+
+```powershell
+# Print the config without touching disk
+chamfer setup mcp --client claude --print
+
+# Merge into Claude Desktop's claude_desktop_config.json
+chamfer setup mcp --client claude --project C:\work\MyVideo.chamfer
+
+# Cursor (~/.cursor/mcp.json) or VS Code (.vscode/mcp.json in the workspace)
+chamfer setup mcp --client cursor --project C:\work\MyVideo.chamfer
+chamfer setup mcp --client vscode --project C:\work\MyVideo.chamfer
+```
+
+| Client | Config file | Section | Entry |
+|---|---|---|---|
+| `claude` | `%APPDATA%\Claude\claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/...`, Linux: `~/.config/Claude/...`) | `mcpServers` | `command` + `args` |
+| `cursor` | `~/.cursor/mcp.json` | `mcpServers` | `command` + `args` |
+| `vscode` | `.vscode/mcp.json` in the current folder | `servers` | `type: "stdio"`, `command` + `args` |
+
+Defaults and flags:
+
+- `--print` writes nothing; stdout is the complete client config JSON.
+- `--config-file PATH` overrides the target config path.
+- `--project PATH` defaults to `./MyVideo.chamfer`; the server starts with
+  `--mcp-stdio --project <path> --create`, plus `--name`, `--width` (1080),
+  `--height` (1920), and `--fps` (30).
+- `--server PATH` overrides the `chamferd` executable; by default it is looked
+  up next to `chamfer`, its parent, or `%LOCALAPPDATA%\Chamfer`.
+- `--actor NAME` (default `agent`), `--mode read_only|suggest|edit|autopilot`
+  (default `edit`), `--token TOKEN` (default `dev-token`; change it), and
+  repeatable `--allowlist DIR` (default: the project folder) build the actor
+  spec passed to `chamferd`.
+- Writing merges only the `chamfer` entry: other servers and top-level keys
+  are preserved. An existing file that is not valid JSON or has a non-object
+  section is left untouched and reported as an error.
+- Restart the client after writing; `--json` prints a report with
+  `config_path`, `section`, `entry`, `created`, and `replaced`.
+
+Check the environment any time with `chamfer doctor` (FFmpeg, whisper, MCP
+daemon, environment overrides). `--json` is available for scripting; the
+command exits non-zero when a required check (currently FFmpeg) fails.
 
 ## Stdio setup (recommended for desktop MCP clients)
 
@@ -102,6 +151,7 @@ pick a free port). Clients authenticate with
 | `GET /health` | Liveness |
 | `GET /v1/projects` | List open project sessions |
 | `POST /v1/projects/open` | Open/create a project session |
+| `POST /v1/projects/{project}/tools/batch` | Run a sequential, non-atomic batch of tool calls |
 | `POST /v1/projects/{project}/tools/{tool}` | Call one tool |
 | `POST /v1/projects/{project}/mcp` | MCP JSON-RPC over streamable HTTP |
 | `GET /v1/projects/{project}/ws` | WebSocket events / presence |
@@ -115,7 +165,7 @@ given to each separately with different modes.
 
 - `initialize` returns server info (`chamfer`, version) and protocol
   `2024-11-05`, plus `tools`, `resources`, and `prompts` capabilities.
-- `ping`, `tools/list`, `tools/call` are supported.
+- `ping`, `tools/list`, `tools/call`, and `tools/batch` are supported.
 - `resources/list` exposes `chamfer://project/summary`,
   `chamfer://project/timeline`, and `chamfer://project/capabilities`.
 - `prompts/list` exposes one prompt per built-in recipe (9 recipes) with an
@@ -125,6 +175,45 @@ Tool results are JSON envelopes in `result.content[0].text`. Writes return
 receipts; check `data.verified == true` (or `result.verified`) before treating
 an edit as committed. `render_frame` / `render_contact_sheet` also return
 cached artifact paths inside the bundle.
+
+### Batched tool calls
+
+MCP method `tools/batch` (params are the batch request), HTTP
+`POST /v1/projects/{project}/tools/batch`, and CLI
+`chamfer tool batch <BUNDLE> --file FILE` (`-` reads stdin) all call the same
+sequential batch runner. A request looks like:
+
+```json
+{
+  "stop_on_error": true,
+  "calls": [
+    {"tool": "project_summary", "arguments": {}},
+    {"tool": "capabilities", "arguments": {}}
+  ]
+}
+```
+
+- `calls` is required, non-empty, and limited to 100 entries. Each entry
+  needs a non-empty `tool`; `arguments` is optional and defaults to `{}`.
+  `stop_on_error` defaults to `true`. The request is validated before any
+  call runs; malformed requests return HTTP 400 `invalid_request`, MCP
+  JSON-RPC `-32602`, or a CLI usage error, with zero calls executed.
+- Calls run in order through `call_tool`, so each call enforces its own actor
+  mode, scopes, allowlist, lock preflight, receipt, and one audit row.
+  Successful calls commit their own revisions immediately. A batch is **not**
+  an atomic `OpBatch`: a later failure or skipped call never rolls back an
+  earlier call. For all-or-nothing timeline edits, use one `op_apply` batch.
+- Results are `{index, tool, ok: true, revision, data}` for success,
+  `{index, tool, ok: false, revision, error}` for failure, and
+  `{index, tool, ok: false, skipped: true, reason: "stopped_after_error", revision}`
+  for calls not attempted after a failure. The envelope is
+  `{ok, tool: "batch", count, executed, succeeded, failed, skipped, stop_on_error, revision, results}`
+  with `ok = failed == 0 && skipped == 0`.
+- Per-call failures are data: HTTP returns 200 with `ok: false`, MCP returns
+  a tool result whose `isError` mirrors `ok` (with the envelope JSON in
+  `content[0].text`), and the CLI prints the envelope and exits 1 when `ok`
+  is false. The batch is a transport entry point, not a new tool; the tool
+  catalog remains 54 (ADR-023 in [DECISIONS.md](../DECISIONS.md)).
 
 ## Tools (54)
 
@@ -183,6 +272,11 @@ Example `tools/call` payloads:
 {"name": "recipe_run", "arguments": {"recipe": "caption", "options": {"style": "karaoke", "words_per_caption": 4}}}
 {"name": "render_start", "arguments": {"output": "C:/work/out.mp4", "crf": 20}}
 ```
+
+The desktop command palette's **Copy MCP** button produces exactly this
+JSON-RPC `tools/call` request for the action that ran, and **Copy CLI** gives
+the matching `chamfer tool call` command; see
+[command-palette.md](command-palette.md).
 
 The complete working example is the M2 gate demo:
 `scripts/demo-m2.ps1` and [demos/m2-gate.md](demos/m2-gate.md). The short-form

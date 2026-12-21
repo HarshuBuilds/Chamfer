@@ -5,11 +5,14 @@ Start with the two diagnostics that capture the usual environment problems:
 ```powershell
 chamfer version --json
 chamfer setup check --json
+chamfer doctor --json
 ```
 
-`setup check` reports the discovered `ffmpeg`/`ffprobe` paths and versions,
-the local install folder, hardware H.264 probes (QSV/NVENC/AMF), the selected
-auto encoder, and concrete hints. For the full environment/QA matrix:
+`doctor` bundles FFmpeg, whisper, `chamferd`, and environment-override checks
+with hints and exits non-zero when FFmpeg is missing. `setup check` reports the
+discovered `ffmpeg`/`ffprobe` paths and versions, the local install folder,
+hardware H.264 probes (QSV/NVENC/AMF), the selected auto encoder, and concrete
+hints. For the full environment/QA matrix:
 
 ```powershell
 powershell -NoProfile -File scripts\qa-windows.ps1
@@ -193,9 +196,23 @@ allowlist, track/sequence restrictions, and scopes. In `suggest` mode only
 See [mcp-setup.md](mcp-setup.md).
 
 **MCP client cannot start the server / closes stdout**
+Generate or repair the client entry with
+`chamfer setup mcp --client claude|cursor|vscode --project C:\work\My.chamfer`
+(or `--print` to inspect the JSON first; `--config-file` for a custom path).
 Verify `chamferd.exe` path in the client config and run the same command
 manually. Stderr carries startup errors (missing FFmpeg, invalid `--fps`,
 unopenable project). JSON config needs escaped backslashes or forward slashes.
+`chamfer doctor --json` reports whether `chamferd` was found next to `chamfer`
+or in `%LOCALAPPDATA%\Chamfer`.
+
+**Whisper model not found / captions fall back to brief text**
+Run `chamfer setup whisper` to see where a model is expected and the exact
+hints, `chamfer setup whisper --from-file C:\models\ggml-base.en.bin` to copy a
+local ggml model (or `--download` to fetch `ggml-base.en.bin`), then set
+`CHAMFER_WHISPER_MODEL` to the printed path (PowerShell:
+`$env:CHAMFER_WHISPER_MODEL = "..."`). A whisper.cpp CLI (`whisper-cli`) must be
+on `PATH` or set via `CHAMFER_WHISPER_BIN`; without either, transcript analysis
+uses deterministic word timing from the `text` hint/brief.
 
 **Agent edits are missing**
 Check that the tool receipt is verified and inspect `<bundle>/logs/audit.jsonl`
@@ -231,7 +248,8 @@ folder scan (`{"folder": "D:/rushes", "dry_run": true}`) before applying. See
 
 Include:
 
-1. Output of `chamfer version --json` and `chamfer setup check --json`.
+1. Output of `chamfer version --json`, `chamfer setup check --json`, and
+   `chamfer doctor --json`.
 2. The command (or MCP tool call) and its exact error text / JSON output.
 3. For export/QC issues: `qc_report.json` and the relevant ffprobe output.
 4. For crashes/recovery: bundle structure and whether `history/journal.json`

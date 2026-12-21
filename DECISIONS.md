@@ -31,6 +31,10 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 | [018](#adr-018--declarative-plugin-manifests-and-shareable-skill-packages) | Declarative plugin manifests and shareable skill packages | Accepted | 2026-12-20 |
 | [019](#adr-019--edl-fcpxml-and-fcp7-xml-interchange-with-boundary-conversion) | EDL, FCPXML, and FCP7 XML interchange with boundary conversion | Accepted | 2026-12-20 |
 | [020](#adr-020--keep-egui-desktop-frontend-and-defer-alternate-frontends) | Keep egui desktop frontend and defer alternate frontends | Accepted | 2026-12-20 |
+| [021](#adr-021--export-manifests-with-sha-256-integrity-and-chamfer-verify) | Export manifests with SHA-256 integrity and `chamfer verify` | Accepted | 2026-12-21 |
+| [022](#adr-022--content-keyed-export-segment-cache) | Content-keyed export segment cache | Accepted | 2026-12-21 |
+| [023](#adr-023--non-atomic-per-call-tool-batches) | Non-atomic per-call tool batches | Accepted | 2026-12-21 |
+| [024](#adr-024--desktop-command-palette-and-versioned-shortcut-map) | Desktop command palette and versioned shortcut map | Accepted | 2026-12-21 |
 
 ---
 
@@ -271,6 +275,54 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 **Decision.** Keep the `egui`/`eframe` desktop client as the v1 frontend and do not add Tauri/React or a browser UI now. Prototype notes and the evaluation are recorded in `docs/alternate-frontend.md`. Any future web/Tauri client must consume the existing `chamferd` HTTP/WS/MCP surface as a pure client (ADR-015) without engine forks; interactive frame streaming would need its own design before a browser client is scheduled.
 
 **Consequences.** No new JavaScript toolchain or WebView runtime dependency enters the workspace. The engine/API surface remains the canonical integration point, so a future frontend can be added without touching the model, op bus, or evaluator. Desktop-specific UX (native dialogs, embedded wgpu preview) stays in the egui shell.
+
+---
+
+## ADR-021 — Export manifests with SHA-256 integrity and `chamfer verify`
+
+**Status:** Accepted · 2026-12-21
+
+**Context.** Exports are shareable files, but nothing recorded which project revision, timeline, settings, or QC produced them, so a drifted timeline or a modified output could not be detected after the fact (M6-15).
+
+**Decision.** Every successful `export_mp4` writes `export_manifest.json` next to the output (schema `chamfer.export_manifest`, `schema_version: 1`). The manifest records the source bundle `revision`, a SHA-256 of the canonical serialized rendered sequence (`timeline.hash`), one descriptor SHA-256 per asset referenced by the sequence, export settings (CRF, range, chunking, loudness, encoder, renderer, QC flags), output metadata including size and SHA-256, and the QC summary. `chamfer verify <bundle> [--export FILE] [--manifest FILE] [--json]` recomputes these values from the current bundle and files; it exits 1 when output hash/size, timeline hash, or asset hashes differ, warns when only the revision advanced or QC reported errors, and reports every check. SHA-256 is computed in-process with the RustCrypto `sha2` crate (MIT/Apache-2.0); manifests hold no wall-clock timestamps so they are deterministic.
+
+**Consequences.** Outputs can be verified offline against a bundle without rendering, and tampering or timeline drift is caught. A manifest describes one output per folder (last export wins), matching the `qc_report.json` convention; multi-variant folders keep the manifest of the most recent variant. Content-keyed segment caching (M6-16) will reuse the same hashing primitives.
+
+---
+
+## ADR-022 — Content-keyed export segment cache
+
+**Status:** Accepted · 2026-12-21
+
+**Context.** Chunked exports (`chunk_frames` set) split video into GOP-aligned segments, but every export re-decodes, re-composites, and re-encodes all segments even when an edit only touches one part of the timeline (M6-16). The cache must never serve a stale segment when content, media, encoding settings, or the renderer/toolchain changes, and a warm export must produce the same file as a cold export.
+
+**Decision.** Each chunk gets a SHA-256 key computed before encoding from: a cache schema version and crate version; the encode settings that affect the bitstream (width, height, frame rate, CRF, resolved encoder codec plus FFmpeg version, compositor kind `gpu`/`cpu`); and, for every frame in the chunk, the pixel-affecting fields of its evaluated `RenderPlan` (canvas, background, layers/transitions including source time, transform, crop, opacity, resolved effects including LUT data, caption text/style/highlight). Every asset referenced by those plans adds its descriptor hash, canonical resolved path, file size, and modification time; evaluations include LUT file contents so edited LUTs invalidate too. Segments are stored as `<sha256>.mp4` under `<bundle>/cache/segments` (or `<output folder>/.chamfer-cache/segments` when no bundle/base directory is known). Misses encode to the existing hidden sibling temp file and are moved into the cache atomically after the encoder finishes; the cache is best-effort (if the cache directory is unavailable the export falls back to temp chunks). Cache entries are immutable and content-addressed; deleting the cache directory is always safe. Audio mixing, concatenation, QC, and manifest writing are not cached, and QC-sampled frames on reused chunks are re-rendered so warm QC reports match cold exports. `ExportResult` and CLI/agent outputs report `segments_total`, `segments_reused`, and `segments_encoded`; the manifest schema is unchanged. No eviction is added in v1.
+
+**Consequences.** A repeat chunked export after a one-segment change reuses the unchanged chunks without decoding, compositing, or encoding them, while changed content, media, CRF, encoder, toolchain, renderer, or timeline settings re-key only the affected chunks. Byte-for-byte equality with a cold export holds when the encoder is deterministic (software `libx264`); hardware encoders are keyed by identity but are not guaranteed to produce identical bitstreams across sessions. Because the key must cover every pixel input, new `ResolvedEffect` variants force an exhaustive hashing update and renderer semantics changes must bump the cache schema version. The cache has no automatic size cap and grows until the user deletes `cache/segments` (or `.chamfer-cache`).
+
+---
+
+## ADR-023 — Non-atomic per-call tool batches
+
+**Status:** Accepted · 2026-12-21
+
+**Context.** Agents and scripts often need several tool calls in one round trip (orient, preview, apply, verify), but every tool already enforces its own permissions, scopes, lock preflight, typed dispatch, receipts, and audit row, and some tools queue render jobs or mix audio rather than mutating the timeline (M6-17). Wrapping calls in a new transaction layer would create a second mutation path and hide partial effects.
+
+**Decision.** Add batch entry points that all share one engine function (`chamfer_agent::batch`): MCP JSON-RPC method `tools/batch` (params `{calls: [...], stop_on_error}`), HTTP `POST /v1/projects/{project}/tools/batch` (same body), and CLI `chamfer tool batch <bundle> --file <file|->` (JSON body). A request is an object with `calls` (non-empty array, max 100), each entry `{tool: string, arguments?: object}` (arguments default `{}`), and optional `stop_on_error` (boolean, default `true`). The whole request is validated before any call runs; malformed requests are rejected as `invalid_request` (HTTP 400, MCP `-32602`, CLI usage error) with zero calls executed. Calls run sequentially in order through `call_tool`, so actor mode, scopes, allowlists, lock preflight, receipts, and one audit row per attempted call under its own tool name are identical to calling each tool directly. A batch is **not** an atomic `OpBatch`: each successful call commits its own revision immediately (internal atomicity of one `op_apply` batch is unchanged), and a later failure or stop never rolls back earlier calls. Each result is `{index, tool, ok, revision, data}` on success, `{index, tool, ok: false, revision, error}` on failure, and `{index, tool, ok: false, skipped: true, reason: "stopped_after_error", revision}` for calls not attempted after a failure when `stop_on_error` is true. The envelope is `{ok, count, executed, succeeded, failed, skipped, stop_on_error, revision, results}` with `ok = failed == 0`; per-call failures are data, not a transport error (HTTP 200; MCP result `isError` mirrors `ok`; CLI prints the envelope and exits 1 when `ok` is false).
+
+**Consequences.** One request can drive a multi-step agent plan while returning a partial-success receipt that shows which calls ran, which failed, and what the resulting revision is. Callers composing dependent edits must use `base_revision` or the reported revisions because earlier calls remain applied after a stop; callers wanting all-or-nothing timeline changes should use one `op_apply` batch instead. The batch is a transport entry point, not a new tool: the tool catalog stays at 54 and no new mutation path bypasses `call_tool`.
+
+---
+
+## ADR-024 — Desktop command palette and versioned shortcut map
+
+**Status:** Accepted · 2026-12-21
+
+**Context.** The desktop app exposes dozens of shortcuts and the same 54 agent tools available through MCP/HTTP/CLI, but keyboard actions were hard-coded and there was no way to discover commands, run an action as an agent equivalent, or copy the matching CLI/MCP call (M6-19). The palette must remain a pure client of the shared tool bus, must not bypass permissions, locks, receipts, audit rows, or undo history, and a user's shortcut file must never break startup or produce ambiguous chords.
+
+**Decision.** `chamfer-ui::palette` adds a client-side command palette opened with `Ctrl+K` or the top-bar **Palette** button. Entries are eight `ui:*` actions that reuse the same `ChamferApp` op/args builders as the desktop controls, followed by every `TOOL_NAMES` tool as `tool:<name>` with its descriptor and default `{}` arguments. Search is multi-token and case-insensitive, ranked title-exact, title-prefix, title-contains, id, then description/category. Every entry is enabled or disabled with a concrete reason: no project open, actor revoked, permission mode/scope rejecting the tool's class, or an unmet UI precondition (nothing to undo/redo, playhead outside a clip, no selected clip, nothing to delete/trim, empty export path). Running a tool entry calls `UiBackend::call` (the same `call_tool` path as MCP/HTTP/CLI); running a UI entry calls the same `submit`/action methods as the UI. Each executed entry with a tool equivalent records `PaletteInvocation` with a ready-to-copy CLI command (`chamfer tool call "<bundle>" <tool> --args '<compact json>' --actor <name> --mode <mode>`) and a JSON-RPC 2.0 `tools/call` request; Redo and Save have no tool equivalent and report `No CLI/MCP tool equivalent`. Shortcuts are stored per user in `<config_dir>/shortcuts.json` (`schema` implied by `version: 1`, `shortcuts: {action_id: chord}`), written atomically via a temp file and rename. `ShortcutMap::load` falls back to defaults on missing, corrupt, or wrong-version files; unknown, invalid, or conflicting rows are ignored individually so defaults survive. `ShortcutMap::set_binding` rejects unknown actions, unparsable chords, and chords already bound to another action. Global shortcut handling reads the map from key events: `command_palette` toggles the palette even with no project open or a focused text field; every other shortcut requires an open project, a closed palette, and no focused text input. Legacy `shortcuts_executed` strings are preserved for diagnostics/tests.
+
+**Consequences.** The palette cannot bypass actor permissions, lock checks, audit rows, or undo history because UI entries go through the existing op/action paths and tool entries go through the shared tool bus. Copy CLI/MCP is always derived from the exact arguments the UI action submitted, so a copied command reproduces the same change (subject to the same revision check). Tool entries launched from the palette use `{}` arguments and may fail argument validation; the palette is a discovery/launcher surface, and Copy CLI/MCP is how a caller edits arguments. New tools appear in the palette automatically; new shortcuts require adding a `SHORTCUT_ACTIONS` row, after which old `shortcuts.json` files still load with the default binding. Because conflicting rows are dropped rather than reordered, hand-edited files with duplicate chords fall back to the default for the later row.
 
 ---
 

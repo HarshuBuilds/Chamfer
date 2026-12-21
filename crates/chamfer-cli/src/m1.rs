@@ -278,7 +278,10 @@ fn sequence_duration(project: &Project) -> Tick {
         .unwrap_or(Tick::ZERO)
 }
 
-pub(crate) fn open_frame_renderer(preference: Option<&str>) -> Result<FrameRenderer, CliError> {
+pub(crate) fn open_frame_renderer(
+    preference: Option<&str>,
+    base_dir: Option<PathBuf>,
+) -> Result<FrameRenderer, CliError> {
     let backend = FfmpegBackend::discover().map_err(chamfer_render::RenderError::Media)?;
     let renderer = match preference.unwrap_or("auto") {
         "auto" => CompositorRenderer::new(),
@@ -293,7 +296,7 @@ pub(crate) fn open_frame_renderer(preference: Option<&str>) -> Result<FrameRende
     };
     Ok(FrameRenderer::with_renderer(
         Arc::new(backend),
-        None,
+        base_dir,
         renderer,
     ))
 }
@@ -676,7 +679,8 @@ pub(crate) fn cmd_render_frame(
     let project = bundle.project().clone();
     let sequence = project.sequence().ok_or(CliError::NoSequence)?.clone();
     let time = parse_time(&args.time, sequence.frame_rate)?;
-    let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
+    let mut renderer =
+        open_frame_renderer(args.renderer.as_deref(), Some(bundle.path().to_path_buf()))?;
     let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
     let (plan, frame) = renderer.render_at(&project, &sequence, time)?;
     save_png(&args.output, &frame)?;
@@ -736,7 +740,8 @@ pub(crate) fn cmd_contact_sheet(
         / u64::from(sequence.resolution.width.max(1)))
     .max(1) as u32;
     let cell_height = args.cell_height.unwrap_or(default_height);
-    let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
+    let mut renderer =
+        open_frame_renderer(args.renderer.as_deref(), Some(bundle.path().to_path_buf()))?;
     let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
     let sheet = contact_sheet(
         &mut renderer,
@@ -811,9 +816,11 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
         target_lufs: None,
         true_peak_db: -1.0,
         encoder,
+        revision: bundle.revision(),
         ..ExportSettings::new(args.output.clone())
     };
-    let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
+    let mut renderer =
+        open_frame_renderer(args.renderer.as_deref(), Some(bundle.path().to_path_buf()))?;
     let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
     let cancel = AtomicBool::new(false);
     let mut progress_events = 0usize;
@@ -867,10 +874,22 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
             "renderer": renderer_name,
             "qc_report": result.qc_report_path.display().to_string(),
             "qc": result.qc.brief(),
+            "manifest": result.manifest_path.display().to_string(),
+            "segments_total": result.segments_total,
+            "segments_reused": result.segments_reused,
+            "segments_encoded": result.segments_encoded,
         }));
     }
+    let segments_line = if result.segments_total > 0 {
+        format!(
+            "  segments: {} total, {} reused, {} encoded\n",
+            result.segments_total, result.segments_reused, result.segments_encoded
+        )
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "Exported {} ({}x{}, {}/{} fps, {} frames, {})\n  bytes: {}\n  audio peak: {:.2} dBFS (limiter gain {:.3})\n  QC: {} ({} error(s), {} warning(s)) -> {}\n",
+        "Exported {} ({}x{}, {}/{} fps, {} frames, {})\n  bytes: {}\n  audio peak: {:.2} dBFS (limiter gain {:.3})\n  QC: {} ({} error(s), {} warning(s)) -> {}\n  manifest: {}\n{}",
         result.output_path.display(),
         result.width,
         result.height,
@@ -884,7 +903,9 @@ pub(crate) fn cmd_export(args: ExportArgs, json_output: bool) -> Result<String, 
         if result.qc.passed { "PASS" } else { "FAIL" },
         result.qc.summary.errors,
         result.qc.summary.warnings,
-        result.qc_report_path.display()
+        result.qc_report_path.display(),
+        result.manifest_path.display(),
+        segments_line
     ))
 }
 
@@ -939,7 +960,8 @@ pub(crate) fn cmd_qc(args: QcArgs, json_output: bool) -> Result<String, CliError
     if let Some(ceiling) = args.true_peak_db {
         config.true_peak_ceiling_db = ceiling;
     }
-    let mut renderer = open_frame_renderer(args.renderer.as_deref())?;
+    let mut renderer =
+        open_frame_renderer(args.renderer.as_deref(), Some(bundle.path().to_path_buf()))?;
     let renderer_name = if renderer.is_gpu() { "gpu" } else { "cpu" };
     let report = chamfer_render::run_qc(
         &mut renderer,

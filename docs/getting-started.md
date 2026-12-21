@@ -54,11 +54,29 @@ Chamfer searches, in order: `CHAMFER_FFMPEG` / `CHAMFER_FFPROBE` overrides,
 an `ffmpeg` folder next to the executable, then `PATH`. Details and options:
 [windows-install.md](windows-install.md#ffmpeg-setup-check-and-downloader).
 
-Confirm the build:
+Already have a folder of rushes, a music track, and a brief? Skip ahead:
+
+```powershell
+chamfer quick C:\footage\rushes --name "My Short"
+```
+
+`quick` imports, analyzes, cuts, captions, ducks, normalizes, reframes, renders
+variants, runs QC, and writes `quick_report.json` in one command. See
+[shortform-workflows.md](shortform-workflows.md#one-command-chamfer-quick-m6-14).
+
+Confirm the build and environment health:
 
 ```powershell
 chamfer version --json
+chamfer doctor
 ```
+
+`chamfer doctor` checks FFmpeg (required), whisper, the `chamferd` MCP daemon,
+and environment overrides, printing hints for anything missing; it exits
+non-zero when FFmpeg is unavailable. If you want local speech-to-text instead
+of brief-text word timing, install a whisper model with
+`chamfer setup whisper --download` and set `CHAMFER_WHISPER_MODEL` as the
+hint shows.
 
 ## 3. Create a project and import media
 
@@ -108,7 +126,7 @@ Every edit is an undoable batch: `chamfer undo MyFirst.chamfer` and
 # One PNG preview frame through the same evaluator used by export
 chamfer render-frame MyFirst.chamfer --time 1s --output preview.png
 
-# Export H.264/AAC MP4 (runs QC and writes qc_report.json next to the output)
+# Export H.264/AAC MP4 (runs QC and writes qc_report.json + export_manifest.json next to the output)
 chamfer export MyFirst.chamfer --output MyFirst.mp4
 ```
 
@@ -117,7 +135,13 @@ result independently if you want:
 
 ```powershell
 chamfer qc MyFirst.chamfer --export MyFirst.mp4 --fail-on-error
+chamfer verify MyFirst.chamfer --export MyFirst.mp4
 ```
+
+`verify` checks the output's size and SHA-256, the timeline and asset hashes,
+and the recorded QC against `export_manifest.json` without re-rendering; it
+exits 1 if the MP4 was modified or the timeline changed after the export
+(ADR-021).
 
 If FFmpeg or the GPU driver gives you trouble, the explicit fallbacks are:
 
@@ -139,7 +163,10 @@ chamfer.exe --gui --project MyFirst.chamfer --name "My First Cut" --width 1080 -
 ```
 
 The desktop app uses the same engine, command bus, op history, and export
-pipeline as the CLI. It can also start an embedded local server for an agent
+pipeline as the CLI. The top bar's **Quick** button runs the one-command
+short-form workflow from a rushes folder (see
+[shortform-workflows.md](shortform-workflows.md#one-command-chamfer-quick-m6-14)).
+It can also start an embedded local server for an agent
 (`--port`, `--agent name:mode:token:allowlist`), and the M3 demo
 ([docs/demos/m3-gate.md](demos/m3-gate.md)) shows human + agent co-editing.
 
@@ -151,8 +178,10 @@ Start the headless daemon in MCP stdio mode:
 chamferd.exe --mcp-stdio --project MyFirst.chamfer --actor my-agent:edit:dev-token:C:\media
 ```
 
-Point an MCP client at that command (see [mcp-setup.md](mcp-setup.md)), then
-call tools such as `project_summary`, `media_import`, `op_preview`,
+Point an MCP client at that command (see [mcp-setup.md](mcp-setup.md), or
+generate the client entry with
+`chamfer setup mcp --client claude --project MyFirst.chamfer`), then call
+tools such as `project_summary`, `media_import`, `op_preview`,
 `op_apply`, `recipe_run`, `render_start`, and `job_status`. Every tool call
 goes through the same typed op bus, receipts, permissions, audit log, and undo
 history as the CLI.
