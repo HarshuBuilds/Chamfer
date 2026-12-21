@@ -358,6 +358,7 @@ fn dispatch(
     match tool {
         "capabilities" => tool_capabilities(Some(session)),
         "project_summary" => tool_project_summary(session),
+        "project_inspect" => tool_project_inspect(session),
         "timeline_get" => tool_timeline_get(session, actor, args),
         "clip_get" => tool_clip_get(session, actor, args),
         "media_list" => tool_media_list(session),
@@ -465,6 +466,7 @@ fn tool_capabilities(session: Option<&Arc<ProjectSession>>) -> Result<Value, Too
             "subject_tracking"
         ],
         "interchange": ["otio", "edl", "fcpxml", "fcpxml_xml"],
+        "directing": crate::directing::capabilities(),
         "tools": crate::mcp::TOOL_NAMES
     }))
 }
@@ -514,6 +516,85 @@ fn tool_project_summary(session: &Arc<ProjectSession>) -> Result<Value, ToolErro
         "revision": bundle.revision(),
         "undo_depth": bundle.engine().undo_stack().len(),
         "redo_depth": bundle.engine().redo_stack().len()
+    }))
+}
+
+fn tool_project_inspect(session: &Arc<ProjectSession>) -> Result<Value, ToolError> {
+    let bundle = session.bundle.lock().unwrap_or_else(|err| err.into_inner());
+    let project = bundle.project();
+    let open_notes: Vec<Value> = project
+        .review_notes
+        .iter()
+        .filter(|note| !note.resolved)
+        .map(|note| {
+            json!({
+                "id": note.id,
+                "author": note.author,
+                "text": note.text,
+                "at_ticks": note.at.map(|tick| tick.get()),
+                "clip_id": note.clip_id
+            })
+        })
+        .collect();
+    let resolved_count = project
+        .review_notes
+        .iter()
+        .filter(|note| note.resolved)
+        .count();
+    let rules: Vec<Value> = project
+        .future_rules
+        .iter()
+        .map(|rule| json!({"id": rule.id, "text": rule.text, "active": rule.active}))
+        .collect();
+    let references: Vec<Value> = project
+        .taste
+        .references
+        .iter()
+        .map(|reference| {
+            json!({
+                "id": reference.id,
+                "title": reference.title,
+                "source": reference.source,
+                "kind": reference.kind,
+                "tags": reference.tags,
+                "rating": reference.rating,
+                "summary": reference.summary
+            })
+        })
+        .collect();
+    let locked_clips: Vec<String> = project
+        .sequence()
+        .map(|sequence| {
+            sequence
+                .tracks
+                .iter()
+                .flat_map(|track| track.clips.iter())
+                .filter(|clip| clip.regen_locked)
+                .map(|clip| clip.id.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "project": {
+            "id": project.id,
+            "name": project.name,
+            "schema_version": project.schema_version
+        },
+        "brand_kit": project.brand_kit,
+        "review_notes": {
+            "open": open_notes,
+            "open_count": open_notes.len(),
+            "resolved_count": resolved_count
+        },
+        "future_rules": rules,
+        "taste": {
+            "summary": project.taste.summary,
+            "references": references
+        },
+        "regen_locked_clips": locked_clips,
+        "brief": recipes::brief_with_project_context(project, ""),
+        "duration_ticks": project_duration(project).get(),
+        "revision": bundle.revision()
     }))
 }
 
@@ -2078,6 +2159,18 @@ fn op_type_name(op: &Op) -> &'static str {
         Op::RemoveTransition { .. } => "remove_transition",
         Op::SetTrackEnabled { .. } => "set_track_enabled",
         Op::SetTrackAudio { .. } => "set_track_audio",
+        Op::SetBrandKit { .. } => "set_brand_kit",
+        Op::ClearBrandKit => "clear_brand_kit",
+        Op::AddReviewNote { .. } => "add_review_note",
+        Op::ResolveReviewNote { .. } => "resolve_review_note",
+        Op::RemoveReviewNote { .. } => "remove_review_note",
+        Op::AddFutureRule { .. } => "add_future_rule",
+        Op::RemoveFutureRule { .. } => "remove_future_rule",
+        Op::AddReference { .. } => "add_reference",
+        Op::RateReference { .. } => "rate_reference",
+        Op::RemoveReference { .. } => "remove_reference",
+        Op::SetTasteSummary { .. } => "set_taste_summary",
+        Op::SetClipRegenLock { .. } => "set_clip_regen_lock",
     }
 }
 
@@ -4251,6 +4344,46 @@ fn tool_recipe_run(
         .iter()
         .map(|entry| entry["receipt"].clone())
         .collect();
+    let mut cut_receipt = Value::Null;
+    let mut cut_receipt_path = Value::Null;
+    if recipe == "filler-cut" {
+        if let Some(receipt) = recipes::cut_receipt_for_options(session, &options)? {
+            let directory = session.path.join("artifacts");
+            std::fs::create_dir_all(&directory).map_err(|err| {
+                ToolError::internal(format!("cannot create artifacts directory: {err}"))
+            })?;
+            let path = directory.join(format!("cut-receipt-{}.json", session.revision()));
+            let bytes = serde_json::to_vec_pretty(&receipt)
+                .map_err(|err| ToolError::internal(err.to_string()))?;
+            std::fs::write(&path, bytes)
+                .map_err(|err| ToolError::internal(format!("cannot write cut receipt: {err}")))?;
+            cut_receipt_path = json!(path.display().to_string());
+            cut_receipt = receipt;
+        }
+    }
+    let mut cover_still = Value::Null;
+    let mut cover_output_path = Value::Null;
+    if recipe == "cover" {
+        let still_args = recipes::cover_render_args(session, &options)?;
+        let still = tool_render_frame(session, &still_args)?;
+        if let Some(output) = options.get("output").and_then(Value::as_str) {
+            let source = still["path"]
+                .as_str()
+                .ok_or_else(|| ToolError::internal("render_frame returned no path"))?;
+            let destination = PathBuf::from(output);
+            if let Some(parent) = destination.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).map_err(|err| {
+                        ToolError::internal(format!("cannot create cover output folder: {err}"))
+                    })?;
+                }
+            }
+            std::fs::copy(source, &destination)
+                .map_err(|err| ToolError::internal(format!("cannot copy cover still: {err}")))?;
+            cover_output_path = json!(destination.display().to_string());
+        }
+        cover_still = still;
+    }
     Ok(json!({
         "proposal": false,
         "applied": true,
@@ -4260,6 +4393,10 @@ fn tool_recipe_run(
         "verified": all_verified,
         "warnings": plan.warnings,
         "summary": plan.summary,
+        "cut_receipt": cut_receipt,
+        "cut_receipt_path": cut_receipt_path,
+        "cover_still": cover_still,
+        "cover_output_path": cover_output_path,
         "qc": qc,
         "render_job": render_job,
         "variants": variants,
