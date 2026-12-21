@@ -71,7 +71,7 @@ Chamfer is built from the protocol up for **multiple editors — human and machi
 
 ## For agents
 
-- **MCP server:** `chamferd --project <bundle> --mcp-stdio` speaks MCP over stdio (or HTTP on `127.0.0.1`), exposing 54 tools, 9 recipe prompts, and project resources through the same permission, audit, and op-bus path as every other client (ADR-013/014).
+- **MCP server:** `chamferd --project <bundle> --mcp-stdio` speaks MCP over stdio (or HTTP on `127.0.0.1`), exposing 55 tools, 11 recipe prompts, and project resources through the same permission, audit, and op-bus path as every other client (ADR-013/014).
 - **Wire it up in one command:** `chamfer setup mcp --client claude|cursor|vscode` prints or merges a ready client config (`--print` writes nothing), and `chamfer doctor` checks FFmpeg, whisper, and daemon setup. Details: [docs/mcp-setup.md](docs/mcp-setup.md).
 - **Safe editing loop:** read compact state (`timeline_get`, `project_summary`), dry-run (`op_preview`), apply atomically (`op_apply`, receipts with read-back verification), then render or check (`render_frame`, `render_start`, `chamfer verify`). Modes `read_only`/`suggest`/`edit`/`autopilot`, scopes, allowlists, and per-project audit logs bound what an agent can change; built-in recipes live in [docs/skills/README.md](docs/skills/README.md).
 - **CLI parity:** `chamfer tool list|schema|call`, `chamfer recipe list|run`, and typed wrappers (`analysis`, `captions`, `jobs`, `variants`, `loudness`, `relink`) expose the same surface to scripts and CI.
@@ -134,7 +134,7 @@ Chamfer is built from the protocol up for **multiple editors — human and machi
 - MCP, HTTP, WebSocket, and CLI on the same command bus
 - `op_preview` (dry-run with projected diff) and `op_apply` (atomic batch, returns a receipt)
 - Read-back verification, permissions, scopes, audit log, per-agent undo
-- Branches, locks, keyframe curves, scopes, LUTs, plugins/skills, visual search, and subject tracking tools (54 tools total)
+- Branches, locks, keyframe curves, scopes, LUTs, plugins/skills, visual search, and subject tracking tools (55 tools total, including `project_inspect`)
 - Built-in skill recipes: rough-cut, silence-cut, caption, vertical-reframe, beat-sync, music-duck, qc-deliver, filler-cut, shortform; skill packages can be exported and listed
 
 ### Export
