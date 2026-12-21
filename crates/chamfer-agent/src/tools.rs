@@ -3944,7 +3944,10 @@ fn run_render_job(
                 "loudness_gain_db": result.loudness_gain_db,
                 "qc": result.qc.brief(),
                 "qc_report": result.qc_report_path.display().to_string(),
-                "manifest": result.manifest_path.display().to_string()
+                "manifest": result.manifest_path.display().to_string(),
+                "segments_total": result.segments_total,
+                "segments_reused": result.segments_reused,
+                "segments_encoded": result.segments_encoded
             }));
             job.output = result.output_path.display().to_string();
         }
