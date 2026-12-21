@@ -49,7 +49,7 @@ fn read_only_mode_allows_reads_and_rejects_all_writes() {
 
     let capabilities = call_tool(&session, &actor, "capabilities", json!({})).unwrap();
     assert_eq!(capabilities.revision, 0);
-    assert!(capabilities.data["recipes"].as_array().unwrap().len() == 9);
+    assert_eq!(capabilities.data["recipes"].as_array().unwrap().len(), 11);
 
     for (tool, args) in [
         (
