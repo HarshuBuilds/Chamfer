@@ -10,14 +10,49 @@ use crate::util::{
 use chamfer_index::detect::{filler_ranges_from_words, FILLER_WORDS};
 use chamfer_index::{analyze_kind, transcript_from_text, AnalysisData, Transcript};
 use chamfer_model::{
-    Asset, AssetKind, Caption, CaptionId, Clip, ClipId, Effect, EffectId, Keyframe, KeyframeId,
-    Params, Project, Track, TrackKind,
+    Asset, AssetKind, Caption, CaptionId, Clip, ClipId, Effect, EffectId, FutureRule, Keyframe,
+    KeyframeId, Params, Project, ReviewNote, Track, TrackKind,
 };
 use chamfer_ops::{Op, OverlapPolicy};
 use chamfer_time::{Tick, TimeRange};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::sync::Arc;
+
+/// Append open review notes and active future-build rules to a brief text.
+#[must_use]
+pub fn brief_with_project_context(project: &Project, base: &str) -> String {
+    let mut text = base.trim().to_owned();
+    let open_notes: Vec<&ReviewNote> = project
+        .review_notes
+        .iter()
+        .filter(|note| !note.resolved)
+        .collect();
+    if !open_notes.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str("Open review notes:\n");
+        for note in open_notes {
+            text.push_str(&format!("- [{}] {}\n", note.id, note.text.trim()));
+        }
+    }
+    let active_rules: Vec<&FutureRule> = project
+        .future_rules
+        .iter()
+        .filter(|rule| rule.active)
+        .collect();
+    if !active_rules.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str("Future-build rules:\n");
+        for rule in active_rules {
+            text.push_str(&format!("- [{}] {}\n", rule.id, rule.text.trim()));
+        }
+    }
+    text
+}
 
 /// Built-in recipe names.
 pub const RECIPES: &[&str] = &[
@@ -30,6 +65,8 @@ pub const RECIPES: &[&str] = &[
     "qc-deliver",
     "filler-cut",
     "shortform",
+    "directing",
+    "cover",
 ];
 
 /// One atomic batch of ops produced by a recipe.
@@ -74,6 +111,8 @@ pub fn plan_recipe(
         "qc-deliver" => plan_qc_deliver(options),
         "filler-cut" => plan_filler_cut(session, &project, options),
         "shortform" => plan_shortform(session, &project, options),
+        "directing" => plan_directing(&project, options),
+        "cover" => plan_cover(session, &project, options),
         other => Err(ToolError::with_details(
             "unknown_recipe",
             format!("unknown recipe '{other}'"),
@@ -647,6 +686,7 @@ fn plan_vertical_reframe(
         .cloned()
         .unwrap_or_default();
     let mut ops = Vec::new();
+    let mut warnings = Vec::new();
     let mut clip_count = 0usize;
     let mut keyframe_count = 0usize;
     for track in sequence
@@ -655,6 +695,13 @@ fn plan_vertical_reframe(
         .filter(|track| track.kind == TrackKind::Video)
     {
         for clip in &track.clips {
+            if clip.regen_locked {
+                warnings.push(format!(
+                    "clip '{}' is regeneration-locked; skipped",
+                    clip.id
+                ));
+                continue;
+            }
             let (src_w, src_h) = src_dimensions(project, clip);
             let (scale, translate_x, translate_y) = cover_transform(
                 src_w,
@@ -784,7 +831,7 @@ fn plan_vertical_reframe(
             ),
             ops,
         }],
-        warnings: Vec::new(),
+        warnings,
         summary: format!(
             "added cover transform to {clip_count} clip(s) for {}x{} output with {keyframe_count} crop keyframe(s)",
             target_w as u32, target_h as u32
@@ -831,9 +878,17 @@ fn plan_beat_sync(
     let bpm = opt_f64(options, "bpm", 120.0);
     let mut used = all_clip_ids(project);
     let mut ops = Vec::new();
+    let mut warnings = Vec::new();
     for clip in &video_track.clips {
         if ops.len() >= max_splits {
             break;
+        }
+        if clip.regen_locked {
+            warnings.push(format!(
+                "clip '{}' is regeneration-locked; skipped",
+                clip.id
+            ));
+            continue;
         }
         let asset_id = clip.asset_id.clone();
         let stored_beats = {
@@ -908,7 +963,11 @@ fn plan_beat_sync(
         return Ok(RecipePlan {
             recipe: "beat-sync".into(),
             batches: Vec::new(),
-            warnings: vec!["no beat positions fall inside video clips".into()],
+            warnings: {
+                let mut all = warnings;
+                all.push("no beat positions fall inside video clips".into());
+                all
+            },
             summary: "no-op: no beat cuts".into(),
             render_args: None,
             qc: false,
@@ -921,7 +980,7 @@ fn plan_beat_sync(
             intent: format!("beat-sync: split {count} cut(s) on the beat grid"),
             ops,
         }],
-        warnings: Vec::new(),
+        warnings,
         summary: format!("split {count} cut(s) on the {bpm} BPM beat grid"),
         render_args: None,
         qc: false,
@@ -1058,6 +1117,73 @@ fn plan_music_duck(
     })
 }
 
+/// Build a JSON cut receipt for a `filler-cut` run with a pacing profile.
+///
+/// Returns `None` when no `pacing_profile` option is set or no stored
+/// transcript exists for the target clip.
+pub fn cut_receipt_for_options(
+    session: &Arc<ProjectSession>,
+    options: &Map<String, Value>,
+) -> Result<Option<Value>, ToolError> {
+    let Some(profile_value) = opt_str(options, "pacing_profile") else {
+        return Ok(None);
+    };
+    let profile = profile_value
+        .parse::<chamfer_index::pacing::PacingProfile>()
+        .map_err(ToolError::invalid)?;
+    let project = session
+        .bundle
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .project()
+        .clone();
+    let Some(sequence) = project.sequence() else {
+        return Ok(None);
+    };
+    let clip = if let Some(clip_id) = opt_str(options, "clip_id") {
+        sequence
+            .tracks
+            .iter()
+            .flat_map(|track| track.clips.iter())
+            .find(|clip| clip.id.as_str() == clip_id)
+    } else {
+        sequence
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackKind::Video)
+            .and_then(|track| track.clips.first())
+    };
+    let Some(asset_id) = clip.and_then(|clip| clip.asset_id.clone()) else {
+        return Ok(None);
+    };
+    let Some(duration) = project.asset(&asset_id).map(|asset| {
+        if asset.duration > Tick::ZERO {
+            asset.duration
+        } else {
+            Tick::from_seconds(10).unwrap_or(Tick::ZERO)
+        }
+    }) else {
+        return Ok(None);
+    };
+    let stored = {
+        let index = session.index.lock().unwrap_or_else(|err| err.into_inner());
+        index
+            .get_typed(asset_id.as_str(), "transcript")
+            .map_err(|err| ToolError::internal(format!("index error: {err}")))?
+    };
+    let Some(AnalysisData::Transcript(transcript)) = stored else {
+        return Ok(None);
+    };
+    let receipt = chamfer_index::pacing::plan_pacing_cuts(
+        &transcript.words,
+        FILLER_WORDS,
+        duration,
+        profile,
+        None,
+    );
+    Ok(Some(receipt.to_json()))
+}
+
 fn plan_filler_cut(
     session: &Arc<ProjectSession>,
     project: &Project,
@@ -1125,15 +1251,39 @@ fn plan_filler_cut(
             transcript
         }
     };
-    let result = filler_ranges_from_words(&transcript.words, FILLER_WORDS, duration);
+    let pacing_profile = match opt_str(options, "pacing_profile") {
+        Some(value) => Some(
+            value
+                .parse::<chamfer_index::pacing::PacingProfile>()
+                .map_err(ToolError::invalid)?,
+        ),
+        None => None,
+    };
+    let absolute_ranges: Vec<(i64, i64)> = match pacing_profile {
+        Some(profile) => chamfer_index::pacing::plan_pacing_cuts(
+            &transcript.words,
+            FILLER_WORDS,
+            duration,
+            profile,
+            None,
+        )
+        .removed_ranges
+        .into_iter()
+        .map(|cut| (cut.start_ticks, cut.end_ticks))
+        .collect(),
+        None => filler_ranges_from_words(&transcript.words, FILLER_WORDS, duration)
+            .ranges
+            .into_iter()
+            .map(|range| (range.start_ticks, range.end_ticks))
+            .collect(),
+    };
     let source_start = clip.source_start.get();
     let source_end = source_start + clip.duration.get();
-    let mut merged: Vec<(i64, i64)> = result
-        .ranges
-        .iter()
-        .filter_map(|range| {
-            let start = range.start_ticks.max(source_start) - source_start;
-            let end = range.end_ticks.min(source_end) - source_start;
+    let mut merged: Vec<(i64, i64)> = absolute_ranges
+        .into_iter()
+        .filter_map(|(range_start, range_end)| {
+            let start = range_start.max(source_start) - source_start;
+            let end = range_end.min(source_end) - source_start;
             (end > start).then_some((start, end))
         })
         .collect();
@@ -1471,7 +1621,12 @@ fn plan_shortform(
         .get("vertical")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    if vertical {
+    if vertical && video_clip.regen_locked {
+        warnings.push(format!(
+            "clip '{}' is regeneration-locked; kept its effects unchanged",
+            video_clip.id
+        ));
+    } else if vertical {
         let target_w = f64::from(sequence.resolution.width.max(1));
         let target_h = f64::from(sequence.resolution.height.max(1));
         let (src_w, src_h) = src_dimensions(project, &video_clip);
@@ -1528,7 +1683,10 @@ fn plan_shortform(
             _ => opt_str(options, "text")
                 .or_else(|| opt_str(options, "transcript_text"))
                 .or_else(|| opt_str(options, "brief"))
-                .map(|text| transcript_from_text(&text, Tick::ZERO, duration)),
+                .map(|text| {
+                    let text = brief_with_project_context(project, &text);
+                    transcript_from_text(&text, Tick::ZERO, duration)
+                }),
         };
         match transcript {
             Some(transcript) if !transcript.words.is_empty() => {
@@ -1644,4 +1802,287 @@ fn plan_qc_deliver(options: &Map<String, Value>) -> Result<RecipePlan, ToolError
         render_args: (!render_args.is_empty()).then_some(render_args),
         qc: true,
     })
+}
+
+fn plan_directing(
+    project: &Project,
+    options: &Map<String, Value>,
+) -> Result<RecipePlan, ToolError> {
+    let sequence = project
+        .sequence()
+        .ok_or_else(|| ToolError::invalid("project has no sequence"))?;
+    let camera = opt_str(options, "camera");
+    let mood = opt_str(options, "mood");
+    let text = opt_str(options, "text").or_else(|| opt_str(options, "title"));
+    if camera.is_none() && mood.is_none() && text.is_none() {
+        return Err(ToolError::invalid(
+            "directing needs at least one of: camera, mood, text",
+        ));
+    }
+    let text_preset = opt_str(options, "text_preset").unwrap_or_else(|| "lower-third".into());
+    let mut used_captions: BTreeSet<String> = project
+        .captions
+        .iter()
+        .map(|caption| caption.id.to_string())
+        .collect();
+    let mut brand_overrides = Params::new();
+    if let Some(kit) = &project.brand_kit {
+        if let Some(preset) = &kit.caption_style {
+            brand_overrides.insert("preset".into(), json!(preset));
+        }
+        for (key, value) in &kit.params {
+            if matches!(
+                key.as_str(),
+                "color"
+                    | "outline_color"
+                    | "highlight_bg"
+                    | "highlight_fg"
+                    | "font_size_fraction"
+                    | "font_size"
+                    | "align"
+                    | "position"
+                    | "shadow"
+                    | "bold"
+                    | "outline_width"
+                    | "max_width_fraction"
+            ) {
+                brand_overrides.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    let brand_overrides = (!brand_overrides.is_empty()).then_some(&brand_overrides);
+    let mut ops = Vec::new();
+    let mut warnings = Vec::new();
+    let mut applied = 0usize;
+    let mut text_placed = false;
+    for track in sequence
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackKind::Video)
+    {
+        for clip in &track.clips {
+            if clip.regen_locked {
+                warnings.push(format!(
+                    "clip '{}' is regeneration-locked; skipped",
+                    clip.id
+                ));
+                continue;
+            }
+            let mut preset_options = Map::new();
+            if let Some(camera) = &camera {
+                preset_options.insert("camera".into(), json!(camera));
+            }
+            if let Some(mood) = &mood {
+                preset_options.insert("mood".into(), json!(mood));
+            }
+            preset_options.insert("text_preset".into(), json!(text_preset));
+            let caption = if !text_placed {
+                if let Some(text) = &text {
+                    let mut index = used_captions.len() + 1;
+                    let id = loop {
+                        let candidate = format!("cap-{index}");
+                        if used_captions.insert(candidate.clone()) {
+                            break candidate;
+                        }
+                        index += 1;
+                    };
+                    text_placed = true;
+                    Some((CaptionId::new(id), text.as_str()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let (caption_id, caption_text) = match caption {
+                Some((id, text)) => (Some(id), Some(text)),
+                None => (None, None),
+            };
+            let clip_ops = crate::directing::preset_ops(
+                &track.id,
+                clip,
+                &preset_options,
+                caption_id,
+                caption_text,
+                brand_overrides,
+            )?;
+            if !clip_ops.is_empty() {
+                applied += 1;
+                ops.extend(clip_ops);
+            }
+        }
+    }
+    if ops.is_empty() {
+        return Ok(RecipePlan {
+            recipe: "directing".into(),
+            batches: Vec::new(),
+            warnings,
+            summary: "no-op: no unlocked video clips to direct".into(),
+            render_args: None,
+            qc: false,
+        });
+    }
+    let summary = format!(
+        "applied directing presets to {applied} clip(s) (style: {})",
+        crate::directing::STYLE_NAME
+    );
+    Ok(RecipePlan {
+        recipe: "directing".into(),
+        batches: vec![RecipeBatch {
+            intent: format!("directing: {summary}"),
+            ops,
+        }],
+        warnings,
+        summary,
+        render_args: None,
+        qc: false,
+    })
+}
+
+/// Resolve the render arguments for the `cover` recipe.
+pub fn cover_render_args(
+    session: &Arc<ProjectSession>,
+    options: &Map<String, Value>,
+) -> Result<Map<String, Value>, ToolError> {
+    let project = session
+        .bundle
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .project()
+        .clone();
+    let sequence = project
+        .sequence()
+        .ok_or_else(|| ToolError::invalid("project has no sequence"))?;
+    let duration = sequence_duration(sequence);
+    if duration <= Tick::ZERO {
+        return Err(ToolError::invalid("sequence has no clips to render"));
+    }
+    let time = match opt_tick(options, &["time_ticks", "time", "at"], &project)? {
+        Some(tick) => tick,
+        None => Tick(duration.get() / 2),
+    };
+    if time < Tick::ZERO || time >= duration {
+        return Err(ToolError::invalid(format!(
+            "cover time {} is outside [0, {})",
+            time.get(),
+            duration.get()
+        )));
+    }
+    let mut args = Map::new();
+    args.insert("time_ticks".into(), json!(time.get()));
+    for key in ["width", "height"] {
+        if let Some(value) = options.get(key) {
+            args.insert(key.to_owned(), value.clone());
+        }
+    }
+    Ok(args)
+}
+
+fn plan_cover(
+    session: &Arc<ProjectSession>,
+    project: &Project,
+    options: &Map<String, Value>,
+) -> Result<RecipePlan, ToolError> {
+    let args = cover_render_args(session, options)?;
+    let time_ticks = args.get("time_ticks").and_then(Value::as_i64).unwrap_or(0);
+    let mut ops = Vec::new();
+    let mut warnings = Vec::new();
+    if let Some(text) = opt_str(options, "text") {
+        let sequence = project
+            .sequence()
+            .ok_or_else(|| ToolError::invalid("project has no sequence"))?;
+        let duration = sequence_duration(sequence);
+        let start = Tick(time_ticks.max(0).min(duration.get()));
+        let end = Tick(
+            (start.get() + Tick::from_seconds(1).unwrap_or(Tick::ZERO).get()).min(duration.get()),
+        );
+        if end > start {
+            let used: BTreeSet<String> = project
+                .captions
+                .iter()
+                .map(|caption| caption.id.to_string())
+                .collect();
+            let mut index = used.len() + 1;
+            let id = loop {
+                let candidate = format!("cap-{index}");
+                if !used.contains(&candidate) {
+                    break candidate;
+                }
+                index += 1;
+            };
+            let preset = opt_str(options, "text_preset").unwrap_or_else(|| "title-card".into());
+            let range = TimeRange::new(start, end)
+                .map_err(|err| ToolError::invalid(format!("invalid cover text range: {err}")))?;
+            ops.extend(crate::directing::text_preset_ops(
+                &preset,
+                &text,
+                range,
+                CaptionId::new(id),
+                None,
+            )?);
+        } else {
+            warnings.push("cover text was skipped: no room at the chosen time".into());
+        }
+    }
+    Ok(RecipePlan {
+        recipe: "cover".into(),
+        batches: if ops.is_empty() {
+            Vec::new()
+        } else {
+            vec![RecipeBatch {
+                intent: format!("cover: add text preset for the still at tick {time_ticks}"),
+                ops,
+            }]
+        },
+        warnings,
+        summary: format!("cover still at tick {time_ticks}"),
+        render_args: None,
+        qc: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chamfer_model::{FutureRuleId, ReviewNoteId};
+
+    #[test]
+    fn brief_includes_open_notes_and_active_rules_only() {
+        let mut project = Project::new("BriefTest");
+        project.review_notes.push(ReviewNote {
+            id: ReviewNoteId::new("note-1"),
+            author: "Alex".into(),
+            text: "Trim the intro".into(),
+            at: None,
+            clip_id: None,
+            resolved: false,
+            resolution: None,
+        });
+        project.review_notes.push(ReviewNote {
+            id: ReviewNoteId::new("note-2"),
+            author: "Alex".into(),
+            text: "Old resolved note".into(),
+            at: None,
+            clip_id: None,
+            resolved: true,
+            resolution: Some("done".into()),
+        });
+        project.future_rules.push(FutureRule {
+            id: FutureRuleId::new("rule-1"),
+            text: "Keep captions short".into(),
+            active: true,
+        });
+        project.future_rules.push(FutureRule {
+            id: FutureRuleId::new("rule-2"),
+            text: "Inactive rule".into(),
+            active: false,
+        });
+        let brief = brief_with_project_context(&project, "Make a hook");
+        assert!(brief.starts_with("Make a hook"));
+        assert!(brief.contains("[note-1] Trim the intro"), "{brief}");
+        assert!(!brief.contains("Old resolved note"), "{brief}");
+        assert!(brief.contains("[rule-1] Keep captions short"), "{brief}");
+        assert!(!brief.contains("Inactive rule"), "{brief}");
+        assert_eq!(brief_with_project_context(&Project::new("Empty"), "  "), "");
+    }
 }
