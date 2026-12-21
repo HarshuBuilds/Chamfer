@@ -23,3 +23,7 @@ tempfile = "3"
 [[example]]
 name = "m5_bench"
 path = "examples/m5_bench.rs"
+
+[[example]]
+name = "m6_segments_bench"
+path = "examples/m6_segments_bench.rs"
