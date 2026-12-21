@@ -8,7 +8,10 @@
 use crate::CliError;
 use chamfer_agent::mcp::{recipe_description, tool_descriptors, TOOL_NAMES};
 use chamfer_agent::recipes::RECIPES;
-use chamfer_agent::{call_tool, ActorConfig, PermissionMode, ProjectSession, ToolOutput};
+use chamfer_agent::{
+    call_tool, call_tool_batch, parse_batch_request, ActorConfig, PermissionMode, ProjectSession,
+    ToolOutput,
+};
 use clap::{Args, Subcommand};
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -62,6 +65,8 @@ pub enum ToolCommand {
     Schema(ToolSchemaArgs),
     /// Call any agent tool through the shared permission and op bus.
     Call(ToolCallArgs),
+    /// Run a sequential, non-atomic batch of tool calls from a JSON file.
+    Batch(ToolBatchArgs),
 }
 
 #[derive(Debug, Args)]
@@ -89,6 +94,17 @@ pub struct ToolCallArgs {
     /// Read tool arguments (JSON object) from a file; `-` reads stdin.
     #[arg(long)]
     pub args_file: Option<PathBuf>,
+    #[command(flatten)]
+    pub actor: ActorArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct ToolBatchArgs {
+    /// Path to the `.chamfer` bundle.
+    pub bundle: PathBuf,
+    /// Read a batch request JSON object from a file; `-` reads stdin.
+    #[arg(long)]
+    pub file: PathBuf,
     #[command(flatten)]
     pub actor: ActorArgs,
 }
@@ -390,6 +406,7 @@ pub fn cmd_tool(args: ToolArgs, json_output: bool) -> Result<String, CliError> {
         ToolCommand::List(list) => cmd_tool_list(&list, json_output),
         ToolCommand::Schema(schema) => cmd_tool_schema(&schema),
         ToolCommand::Call(call) => cmd_tool_call(&call),
+        ToolCommand::Batch(batch) => cmd_tool_batch(&batch),
     }
 }
 
@@ -443,6 +460,28 @@ fn cmd_tool_call(args: &ToolCallArgs) -> Result<String, CliError> {
     let session = open_session(&args.bundle)?;
     let output = call_tool(&session, &actor, &args.tool, Value::Object(tool_args))?;
     emit_envelope(&output)
+}
+
+fn cmd_tool_batch(args: &ToolBatchArgs) -> Result<String, CliError> {
+    let actor = args.actor.resolve()?;
+    let raw = if args.file.to_str() == Some("-") {
+        let mut buffer = String::new();
+        std::io::stdin().read_to_string(&mut buffer)?;
+        buffer
+    } else {
+        fs::read_to_string(&args.file)?
+    };
+    let value: Value = serde_json::from_str(&raw)?;
+    let request = parse_batch_request(&value)
+        .map_err(|err| CliError::Usage(format!("invalid batch request: {}", err.message)))?;
+    let session = open_session(&args.bundle)?;
+    let envelope = call_tool_batch(&session, &actor, &request);
+    let output = crate::json_text(&envelope)?;
+    if envelope.get("ok").and_then(Value::as_bool) == Some(true) {
+        Ok(output)
+    } else {
+        Err(CliError::Exit { code: 1, output })
+    }
 }
 
 /// Execute `chamfer recipe ...`.
