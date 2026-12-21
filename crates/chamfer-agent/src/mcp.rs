@@ -1,9 +1,11 @@
 //! MCP server (JSON-RPC 2.0) over stdio and streamable HTTP.
 //!
-//! Supports `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`,
-//! and `prompts/list` (one prompt per built-in recipe). Every tool call goes
-//! through the same permission, audit, and op-bus path as the HTTP API.
+//! Supports `initialize`, `ping`, `tools/list`, `tools/call`, `tools/batch`,
+//! `resources/list`, and `prompts/list` (one prompt per built-in recipe).
+//! Every tool call goes through the same permission, audit, and op-bus path
+//! as the HTTP API.
 
+use crate::batch::{call_tool_batch, parse_batch_request};
 use crate::permissions::ActorConfig;
 use crate::session::ProjectSession;
 use crate::tools::call_tool;
@@ -692,6 +694,7 @@ impl McpServer {
             "ping" => Some(jsonrpc_result(id, json!({}))),
             "tools/list" => Some(jsonrpc_result(id, json!({"tools": tool_descriptors()}))),
             "tools/call" => Some(self.handle_tool_call(id, &params)),
+            "tools/batch" => Some(self.handle_tool_batch(id, &params)),
             "resources/list" => Some(jsonrpc_result(
                 id,
                 json!({"resources": resource_descriptors()}),
@@ -755,6 +758,27 @@ impl McpServer {
                     }),
                 )
             }
+        }
+    }
+
+    fn handle_tool_batch(&self, id: Value, params: &Value) -> Value {
+        match parse_batch_request(params) {
+            Ok(request) => {
+                let batch = call_tool_batch(&self.session, &self.actor, &request);
+                let ok = batch.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                jsonrpc_result(
+                    id,
+                    json!({
+                        "content": [{"type": "text", "text": batch.to_string()}],
+                        "isError": !ok
+                    }),
+                )
+            }
+            Err(err) => jsonrpc_error(
+                id,
+                -32602,
+                &format!("invalid tools/batch params: {}", err.message),
+            ),
         }
     }
 }
