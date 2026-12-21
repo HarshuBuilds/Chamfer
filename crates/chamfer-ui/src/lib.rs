@@ -11,6 +11,7 @@ pub mod desktop;
 pub mod editing;
 pub mod error;
 pub mod gate;
+pub mod palette;
 pub mod panels;
 pub mod preview;
 pub mod state;
