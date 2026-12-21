@@ -43,9 +43,7 @@ pub fn parse_batch_request(value: &Value) -> Result<BatchRequest, ToolError> {
         return Err(ToolError::invalid("batch request must be a JSON object"));
     };
     let Some(calls) = object.get("calls").and_then(Value::as_array) else {
-        return Err(ToolError::invalid(
-            "batch request requires a 'calls' array",
-        ));
+        return Err(ToolError::invalid("batch request requires a 'calls' array"));
     };
     if calls.is_empty() {
         return Err(ToolError::invalid(
@@ -200,10 +198,7 @@ mod tests {
         assert!(request.stop_on_error);
         assert_eq!(request.calls.len(), 2);
         assert_eq!(request.calls[0].arguments, json!({}));
-        assert_eq!(
-            request.calls[1].arguments,
-            json!({"detail": "full"})
-        );
+        assert_eq!(request.calls[1].arguments, json!({"detail": "full"}));
 
         let continued = parse_batch_request(&json!({
             "stop_on_error": false,
