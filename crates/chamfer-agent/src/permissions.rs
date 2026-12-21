@@ -58,6 +58,21 @@ pub enum ToolClass {
     Admin,
 }
 
+impl ToolClass {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Preview => "preview",
+            Self::Write => "write",
+            Self::Render => "render",
+            Self::Analysis => "analysis",
+            Self::Media => "media",
+            Self::Admin => "admin",
+        }
+    }
+}
+
 /// One configured actor (agent, human client, or test harness).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ActorConfig {
@@ -382,6 +397,7 @@ pub fn tool_class(tool: &str) -> Option<ToolClass> {
     let class = match tool {
         "capabilities"
         | "project_summary"
+        | "project_inspect"
         | "timeline_get"
         | "clip_get"
         | "media_list"
@@ -448,7 +464,19 @@ pub fn op_tracks(op: &Op) -> Vec<String> {
         | Op::RemoveAsset { .. }
         | Op::RelinkAsset { .. }
         | Op::AddCaption { .. }
-        | Op::RemoveCaption { .. } => Vec::new(),
+        | Op::RemoveCaption { .. }
+        | Op::SetBrandKit { .. }
+        | Op::ClearBrandKit
+        | Op::AddReviewNote { .. }
+        | Op::ResolveReviewNote { .. }
+        | Op::RemoveReviewNote { .. }
+        | Op::AddFutureRule { .. }
+        | Op::RemoveFutureRule { .. }
+        | Op::AddReference { .. }
+        | Op::RateReference { .. }
+        | Op::RemoveReference { .. }
+        | Op::SetTasteSummary { .. }
+        | Op::SetClipRegenLock { .. } => Vec::new(),
     }
 }
 
@@ -462,11 +490,39 @@ pub fn is_destructive_op(op: &Op) -> bool {
         | Op::RemoveKeyframe { .. }
         | Op::RemoveCaption { .. }
         | Op::RemoveTrack { .. }
-        | Op::RemoveTransition { .. } => true,
+        | Op::RemoveTransition { .. }
+        | Op::ClearBrandKit
+        | Op::RemoveReviewNote { .. }
+        | Op::RemoveFutureRule { .. }
+        | Op::RemoveReference { .. } => true,
         Op::UpdateEffect { .. } | Op::UpdateKeyframe { .. } => false,
         Op::AddClip { overlap, .. } => *overlap != OverlapPolicy::Reject,
         Op::MoveClip { overlap, .. } => *overlap != OverlapPolicy::Reject,
         _ => false,
+    }
+}
+
+/// Human-readable reason a tool is not enabled in `mode`, or `None` when it is.
+#[must_use]
+pub fn mode_denial(mode: PermissionMode, tool: &str, class: ToolClass) -> Option<String> {
+    match mode {
+        PermissionMode::ReadOnly => (class != ToolClass::Read).then(|| {
+            format!(
+                "read_only mode allows read tools only; '{tool}' needs {:?} access",
+                class
+            )
+        }),
+        PermissionMode::Suggest => {
+            let allowed = matches!(class, ToolClass::Read | ToolClass::Preview)
+                || (class == ToolClass::Write && matches!(tool, "op_apply" | "recipe_run"));
+            (!allowed).then(|| {
+                format!(
+                    "suggest mode allows read, preview, op_apply, and recipe_run only; '{tool}' needs {:?} access",
+                    class
+                )
+            })
+        }
+        PermissionMode::Edit | PermissionMode::Autopilot => None,
     }
 }
 
@@ -479,25 +535,13 @@ pub fn authorize_mode(actor: &ActorConfig, tool: &str, class: ToolClass) -> Resu
             json!({"actor": actor.name}),
         ));
     }
-    match actor.mode {
-        PermissionMode::ReadOnly => match class {
-            ToolClass::Read => Ok(()),
-            _ => Err(ToolError::with_details(
-                "forbidden",
-                format!("mode read_only allows read tools only (tool '{tool}')"),
-                json!({"mode": "read_only", "tool": tool}),
-            )),
-        },
-        PermissionMode::Suggest => match class {
-            ToolClass::Read | ToolClass::Preview => Ok(()),
-            ToolClass::Write if tool == "op_apply" || tool == "recipe_run" => Ok(()),
-            _ => Err(ToolError::with_details(
-                "forbidden",
-                format!("mode suggest does not allow tool '{tool}'"),
-                json!({"mode": "suggest", "tool": tool}),
-            )),
-        },
-        PermissionMode::Edit | PermissionMode::Autopilot => Ok(()),
+    match mode_denial(actor.mode, tool, class) {
+        None => Ok(()),
+        Some(reason) => Err(ToolError::with_details(
+            "forbidden",
+            reason,
+            json!({"mode": actor.mode.as_str(), "tool": tool}),
+        )),
     }
 }
 
