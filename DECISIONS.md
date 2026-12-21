@@ -32,6 +32,7 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 | [019](#adr-019--edl-fcpxml-and-fcp7-xml-interchange-with-boundary-conversion) | EDL, FCPXML, and FCP7 XML interchange with boundary conversion | Accepted | 2026-12-20 |
 | [020](#adr-020--keep-egui-desktop-frontend-and-defer-alternate-frontends) | Keep egui desktop frontend and defer alternate frontends | Accepted | 2026-12-20 |
 | [021](#adr-021--export-manifests-with-sha-256-integrity-and-chamfer-verify) | Export manifests with SHA-256 integrity and `chamfer verify` | Accepted | 2026-12-21 |
+| [022](#adr-022--content-keyed-export-segment-cache) | Content-keyed export segment cache | Accepted | 2026-12-21 |
 
 ---
 
@@ -284,6 +285,18 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 **Decision.** Every successful `export_mp4` writes `export_manifest.json` next to the output (schema `chamfer.export_manifest`, `schema_version: 1`). The manifest records the source bundle `revision`, a SHA-256 of the canonical serialized rendered sequence (`timeline.hash`), one descriptor SHA-256 per asset referenced by the sequence, export settings (CRF, range, chunking, loudness, encoder, renderer, QC flags), output metadata including size and SHA-256, and the QC summary. `chamfer verify <bundle> [--export FILE] [--manifest FILE] [--json]` recomputes these values from the current bundle and files; it exits 1 when output hash/size, timeline hash, or asset hashes differ, warns when only the revision advanced or QC reported errors, and reports every check. SHA-256 is computed in-process with the RustCrypto `sha2` crate (MIT/Apache-2.0); manifests hold no wall-clock timestamps so they are deterministic.
 
 **Consequences.** Outputs can be verified offline against a bundle without rendering, and tampering or timeline drift is caught. A manifest describes one output per folder (last export wins), matching the `qc_report.json` convention; multi-variant folders keep the manifest of the most recent variant. Content-keyed segment caching (M6-16) will reuse the same hashing primitives.
+
+---
+
+## ADR-022 — Content-keyed export segment cache
+
+**Status:** Accepted · 2026-12-21
+
+**Context.** Chunked exports (`chunk_frames` set) split video into GOP-aligned segments, but every export re-decodes, re-composites, and re-encodes all segments even when an edit only touches one part of the timeline (M6-16). The cache must never serve a stale segment when content, media, encoding settings, or the renderer/toolchain changes, and a warm export must produce the same file as a cold export.
+
+**Decision.** Each chunk gets a SHA-256 key computed before encoding from: a cache schema version and crate version; the encode settings that affect the bitstream (width, height, frame rate, CRF, resolved encoder codec plus FFmpeg version, compositor kind `gpu`/`cpu`); and, for every frame in the chunk, the pixel-affecting fields of its evaluated `RenderPlan` (canvas, background, layers/transitions including source time, transform, crop, opacity, resolved effects including LUT data, caption text/style/highlight). Every asset referenced by those plans adds its descriptor hash, canonical resolved path, file size, and modification time; evaluations include LUT file contents so edited LUTs invalidate too. Segments are stored as `<sha256>.mp4` under `<bundle>/cache/segments` (or `<output folder>/.chamfer-cache/segments` when no bundle/base directory is known). Misses encode to the existing hidden sibling temp file and are moved into the cache atomically after the encoder finishes; the cache is best-effort (if the cache directory is unavailable the export falls back to temp chunks). Cache entries are immutable and content-addressed; deleting the cache directory is always safe. Audio mixing, concatenation, QC, and manifest writing are not cached, and QC-sampled frames on reused chunks are re-rendered so warm QC reports match cold exports. `ExportResult` and CLI/agent outputs report `segments_total`, `segments_reused`, and `segments_encoded`; the manifest schema is unchanged. No eviction is added in v1.
+
+**Consequences.** A repeat chunked export after a one-segment change reuses the unchanged chunks without decoding, compositing, or encoding them, while changed content, media, CRF, encoder, toolchain, renderer, or timeline settings re-key only the affected chunks. Byte-for-byte equality with a cold export holds when the encoder is deterministic (software `libx264`); hardware encoders are keyed by identity but are not guaranteed to produce identical bitstreams across sessions. Because the key must cover every pixel input, new `ResolvedEffect` variants force an exhaustive hashing update and renderer semantics changes must bump the cache schema version. The cache has no automatic size cap and grows until the user deletes `cache/segments` (or `.chamfer-cache`).
 
 ---
 
