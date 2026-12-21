@@ -145,11 +145,25 @@ pub fn resources_for_ops(ops: &[Op]) -> Vec<String> {
             | Op::RemoveTransition { track_id, .. } => {
                 push(format!("track:{}", track_id.as_str().to_ascii_lowercase()));
             }
+            Op::SetClipRegenLock { clip_id, .. } => {
+                push(format!("clip:{}", clip_id.as_str().to_ascii_lowercase()));
+            }
             Op::AddAsset { .. }
             | Op::RemoveAsset { .. }
             | Op::RelinkAsset { .. }
             | Op::AddCaption { .. }
-            | Op::RemoveCaption { .. } => {
+            | Op::RemoveCaption { .. }
+            | Op::SetBrandKit { .. }
+            | Op::ClearBrandKit
+            | Op::AddReviewNote { .. }
+            | Op::ResolveReviewNote { .. }
+            | Op::RemoveReviewNote { .. }
+            | Op::AddFutureRule { .. }
+            | Op::RemoveFutureRule { .. }
+            | Op::AddReference { .. }
+            | Op::RateReference { .. }
+            | Op::RemoveReference { .. }
+            | Op::SetTasteSummary { .. } => {
                 push("project".to_owned());
             }
         }
