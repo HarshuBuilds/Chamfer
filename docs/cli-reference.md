@@ -139,6 +139,11 @@ chamfer recipe run Demo.chamfer rough-cut --options '{"asset_id":"asset-1","dura
 chamfer variants Demo.chamfer --output-dir variants --presets 9:16,1:1 --wait --json
 ```
 
+The desktop command palette's **Copy CLI** button emits the same
+`chamfer tool call "<bundle>" <tool> --args '<json>' --actor <name> --mode <mode>`
+form (and **Copy MCP** emits the matching JSON-RPC `tools/call` request) for
+the action that just ran; see [command-palette.md](command-palette.md).
+
 - Tool schemas are the same descriptors MCP exposes via `tools/list`; see
   [mcp-setup.md](mcp-setup.md) and [shortform-workflows.md](shortform-workflows.md).
 
