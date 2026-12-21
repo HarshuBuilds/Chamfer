@@ -160,12 +160,14 @@ queues the vertical main cut plus `16:9`, `1:1`, and `4:5` variants unless
 
 ## Tool and recipe reference
 
-- Tools (54 total as of M6): the short-form tools added in M4 are `analysis_status`, `analysis_cancel`, `captions_export`,
+- Tools (55 total): the short-form tools added in M4 are `analysis_status`, `analysis_cancel`, `captions_export`,
   `captions_import`, `loudness_get`, `render_variants`; `media_relink` was added in M5-04.
   M6 adds branches, locks, keyframe curves, scopes, LUTs, plugins/skills, visual search,
-  and subject tracking — see [mcp-setup.md](mcp-setup.md) for the full tool table.
-- Recipes (9 total): `rough-cut`, `silence-cut`, `caption`, `vertical-reframe`,
-  `beat-sync`, `music-duck`, `qc-deliver`, `filler-cut`, `shortform`.
+  and subject tracking. The creator-workflow pilot adds `project_inspect` (one-call document view with brand kit, open notes, rules, references, locked clips, and brief) — see [mcp-setup.md](mcp-setup.md) for the full tool table.
+- Recipes (11 total): `rough-cut`, `silence-cut`, `caption`, `vertical-reframe`,
+  `beat-sync`, `music-duck`, `qc-deliver`, `filler-cut`, `shortform`, `directing`, `cover`.
+  `filler-cut` accepts a named `pacing_profile` (`tight`, `natural`, `conversational`) and writes
+  `artifacts/cut-receipt-<revision>.json`; see [skills/shortform-directing.md](skills/shortform-directing.md).
 - Per-recipe docs: [docs/skills/](skills/README.md).
 - Analysis-related ops added for the two-bus shortform assembly:
   `Op::AddTrack` and `Op::RemoveTrack` (both undoable).
