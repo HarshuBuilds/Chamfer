@@ -10,13 +10,14 @@ use crate::editing::{
     update_caption_ops, update_keyframe_ops, TrimEdge,
 };
 use crate::error::UiError;
+use crate::palette::{PaletteState, ShortcutMap};
 use crate::preview::{timed_render, upload_frame, PreviewRenderer, PreviewState};
 use crate::theme;
 use chamfer_agent::JobStatus;
 use chamfer_model::{AssetId, CaptionId, ClipId, EffectId, KeyframeId, TrackId};
 use chamfer_ops::{Op, OverlapPolicy};
 use chamfer_time::{FrameRate, Tick};
-use egui::{Context, Key, Modifiers, Rect};
+use egui::{Context, Event, Rect};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -285,6 +286,10 @@ pub struct ChamferApp {
     pub show_help: bool,
     /// Keyboard shortcuts executed (tests/diagnostics).
     pub shortcuts_executed: Vec<String>,
+    /// Persistent, rebindable shortcut bindings.
+    pub shortcuts: ShortcutMap,
+    /// Desktop command palette state (M6-19).
+    pub palette: PaletteState,
 }
 
 impl Default for ChamferApp {
@@ -297,6 +302,8 @@ impl ChamferApp {
     /// Create an empty app on the start screen.
     #[must_use]
     pub fn new() -> Self {
+        let lifecycle = LifecycleState::new();
+        let shortcuts = ShortcutMap::load(&lifecycle.config_dir);
         Self {
             backend: None,
             doc: DocumentSnapshot::empty(),
@@ -311,7 +318,7 @@ impl ChamferApp {
             media: MediaBinState::default(),
             captions_ui: CaptionEditorState::default(),
             activity: ActivityState::new(),
-            lifecycle: LifecycleState::new(),
+            lifecycle,
             render_ui: RenderQueueState::default(),
             pulses: BTreeMap::new(),
             follow_agent: None,
@@ -325,6 +332,8 @@ impl ChamferApp {
             last_autosaved_revision: 0,
             show_help: false,
             shortcuts_executed: Vec::new(),
+            shortcuts,
+            palette: PaletteState::default(),
         }
     }
 
@@ -549,7 +558,7 @@ impl ChamferApp {
         }
     }
 
-    fn handle_error(&mut self, err: UiError, intent: &str) {
+    pub(crate) fn handle_error(&mut self, err: UiError, intent: &str) {
         if err.is_conflict() {
             self.conflict = Some(ConflictState {
                 message: err.message.clone(),
@@ -689,8 +698,9 @@ impl ChamferApp {
         self.submit(&format!("split {clip_id}"), ops)
     }
 
-    /// Split the selected clips (or all clips under the playhead) at the playhead.
-    pub fn split_at_playhead(&mut self) -> bool {
+    /// Ops that [`Self::split_at_playhead`] submits (shared with the palette).
+    #[must_use]
+    pub fn split_at_playhead_ops(&self) -> Vec<Op> {
         let at = self.playhead;
         let mut targets: Vec<ClipId> = self
             .selection
@@ -732,22 +742,41 @@ impl ChamferApp {
             handled.extend(linked);
             ops.extend(batch);
         }
+        ops
+    }
+
+    /// Split the selected clips (or all clips under the playhead) at the playhead.
+    pub fn split_at_playhead(&mut self) -> bool {
+        let ops = self.split_at_playhead_ops();
         self.submit("split at playhead", ops)
+    }
+
+    /// Ops that [`Self::delete_selected`] submits (shared with the palette).
+    #[must_use]
+    pub fn delete_selected_ops(&self, ripple: bool) -> Vec<Op> {
+        delete_ops(&self.doc.project, &self.selection, ripple)
     }
 
     /// Delete selected clips: ripple (default) or lift.
     pub fn delete_selected(&mut self, ripple: bool) -> bool {
-        let selection = self.selection.clone();
-        let ops = delete_ops(&self.doc.project, &selection, ripple);
+        let ops = self.delete_selected_ops(ripple);
         self.submit("delete clips", ops)
+    }
+
+    /// Clip id, intent and ops that [`Self::ripple_trim_to_playhead`] submits.
+    #[must_use]
+    pub fn ripple_trim_to_playhead_ops(&self, edge: TrimEdge) -> Option<(ClipId, Vec<Op>)> {
+        let clip_id = self.primary_selection()?;
+        let ops = trim_ops(&self.doc.project, &clip_id, edge, self.playhead, true);
+        Some((clip_id, ops))
     }
 
     /// Ripple-trim the selected clip edge to the playhead (Q = in, W = out).
     pub fn ripple_trim_to_playhead(&mut self, edge: TrimEdge) -> bool {
-        let Some(clip_id) = self.primary_selection() else {
+        let Some((clip_id, ops)) = self.ripple_trim_to_playhead_ops(edge) else {
             return false;
         };
-        self.trim_clip(&clip_id, edge, self.playhead, true)
+        self.submit(&format!("trim {clip_id}"), ops)
     }
 
     /// Place a media asset on a track at the playhead.
@@ -1309,17 +1338,13 @@ impl ChamferApp {
         }
     }
 
-    /// Start an export job through `render_start`.
-    pub fn start_export(&mut self, output: Option<&str>) -> bool {
-        let Some(backend) = self.backend.clone() else {
-            return false;
-        };
+    /// Arguments for `render_start` (shared by the Export dialog and palette).
+    pub fn export_args(&self, output: Option<&str>) -> Result<Value, String> {
         let output = output
             .map(str::to_owned)
             .unwrap_or_else(|| self.lifecycle.export_path.clone());
         if output.trim().is_empty() {
-            self.last_error = Some("export output path is empty".to_owned());
-            return false;
+            return Err("export output path is empty".to_owned());
         }
         let range = self
             .preview
@@ -1339,7 +1364,22 @@ impl ChamferApp {
         if let Ok(crf) = self.lifecycle.crf.trim().parse::<u64>() {
             args["crf"] = serde_json::json!(crf);
         }
-        let _ = &backend;
+        Ok(args)
+    }
+
+    /// Start an export job through `render_start`.
+    pub fn start_export(&mut self, output: Option<&str>) -> bool {
+        let Some(backend) = self.backend.clone() else {
+            return false;
+        };
+        let args = match self.export_args(output) {
+            Ok(args) => args,
+            Err(message) => {
+                self.last_error = Some(message);
+                return false;
+            }
+        };
+        let output = args["output"].as_str().unwrap_or_default().to_owned();
         match backend.call("render_start", args) {
             Ok(value) => {
                 self.last_error = None;
@@ -1496,142 +1536,47 @@ impl ChamferApp {
         }
     }
 
-    /// Parse and run a global keyboard shortcut if pressed this frame.
+    /// Parse and run global keyboard shortcuts pressed this frame.
+    ///
+    /// The command-palette toggle works with no project open and while a text
+    /// field has focus; every other shortcut requires an open project, a
+    /// closed palette, and no focused text input.
     pub fn handle_shortcuts(&mut self, ctx: &Context) {
-        if self.backend.is_none() || ctx.egui_wants_keyboard_input() {
+        let blocked =
+            self.backend.is_none() || self.palette.open || ctx.egui_wants_keyboard_input();
+        let mut toggle_palette = false;
+        let mut actions: Vec<&'static str> = Vec::new();
+        let events = ctx.input(|input| input.events.clone());
+        for event in &events {
+            let Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let Some(action) = self.shortcuts.action_for(*key, *modifiers) else {
+                continue;
+            };
+            if action == "command_palette" {
+                toggle_palette = true;
+            } else if !blocked {
+                actions.push(action);
+            }
+        }
+        if toggle_palette {
+            self.toggle_palette();
+        }
+        if blocked {
             return;
         }
-        let (keys, modifiers) = ctx.input(|input| {
-            let mut pressed = Vec::new();
-            for key in [
-                Key::Space,
-                Key::J,
-                Key::K,
-                Key::L,
-                Key::ArrowLeft,
-                Key::ArrowRight,
-                Key::S,
-                Key::Q,
-                Key::W,
-                Key::V,
-                Key::Delete,
-                Key::Backspace,
-                Key::Z,
-                Key::Y,
-                Key::I,
-                Key::O,
-            ] {
-                if input.key_pressed(key) {
-                    pressed.push(key);
-                }
-            }
-            (pressed, input.modifiers)
-        });
-        for key in keys {
-            let name = self.apply_shortcut(key, modifiers);
-            if let Some(name) = name {
+        for action in actions {
+            if let Some(name) = crate::palette::apply_shortcut_action(self, action) {
                 self.shortcuts_executed.push(name);
             }
-        }
-    }
-
-    fn apply_shortcut(&mut self, key: Key, modifiers: Modifiers) -> Option<String> {
-        match key {
-            Key::Space => {
-                self.toggle_play();
-                Some("space:play_pause".to_owned())
-            }
-            Key::J => {
-                self.shuttle_reverse();
-                Some("j:shuttle_reverse".to_owned())
-            }
-            Key::K => {
-                self.shuttle_pause();
-                Some("k:pause".to_owned())
-            }
-            Key::L => {
-                self.shuttle_forward();
-                Some("l:shuttle_forward".to_owned())
-            }
-            Key::ArrowLeft => {
-                self.step_frames(if modifiers.shift { -10 } else { -1 });
-                Some("left:frame_step".to_owned())
-            }
-            Key::ArrowRight => {
-                self.step_frames(if modifiers.shift { 10 } else { 1 });
-                Some("right:frame_step".to_owned())
-            }
-            Key::S => {
-                self.split_at_playhead();
-                Some("s:split".to_owned())
-            }
-            Key::Q => {
-                self.ripple_trim_to_playhead(TrimEdge::In);
-                Some("q:ripple_trim_in".to_owned())
-            }
-            Key::W => {
-                self.ripple_trim_to_playhead(TrimEdge::Out);
-                Some("w:ripple_trim_out".to_owned())
-            }
-            Key::V => {
-                self.timeline.selection_tool = true;
-                Some("v:selection".to_owned())
-            }
-            Key::Delete | Key::Backspace => {
-                if !self.selection.is_empty() {
-                    self.delete_selected(true);
-                    Some("delete:ripple_delete".to_owned())
-                } else {
-                    None
-                }
-            }
-            Key::Z => {
-                if modifiers.command || modifiers.ctrl {
-                    if modifiers.shift {
-                        self.redo();
-                        Some("ctrl+shift+z:redo".to_owned())
-                    } else {
-                        self.undo();
-                        Some("ctrl+z:undo".to_owned())
-                    }
-                } else {
-                    None
-                }
-            }
-            Key::Y => {
-                if modifiers.command || modifiers.ctrl {
-                    self.redo();
-                    Some("ctrl+y:redo".to_owned())
-                } else {
-                    None
-                }
-            }
-            Key::I | Key::O => {
-                self.mark_loop();
-                Some(format!("{key:?}:mark_loop").to_ascii_lowercase())
-            }
-            _ => None,
-        }
-    }
-
-    /// Handle Ctrl+S / Ctrl+E from the UI frame.
-    pub fn handle_file_shortcuts(&mut self, ctx: &Context) {
-        if self.backend.is_none() || ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        let (save, export) = ctx.input(|input| {
-            (
-                (input.modifiers.command || input.modifiers.ctrl) && input.key_pressed(Key::S),
-                (input.modifiers.command || input.modifiers.ctrl) && input.key_pressed(Key::E),
-            )
-        });
-        if save {
-            self.save();
-            self.shortcuts_executed.push("ctrl+s:save".to_owned());
-        }
-        if export {
-            self.lifecycle.show_export = true;
-            self.shortcuts_executed.push("ctrl+e:export".to_owned());
         }
     }
 
@@ -1703,7 +1648,6 @@ impl ChamferApp {
             *frames = frames.saturating_sub(1);
         }
         self.handle_shortcuts(&ctx);
-        self.handle_file_shortcuts(&ctx);
 
         let screen = ui.max_rect();
         self.last_screen_rect = Some(screen);
