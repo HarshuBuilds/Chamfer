@@ -6,6 +6,7 @@
 //! scopes, the folder allowlist, the audit log, and the op bus are shared.
 
 pub mod audit;
+pub mod batch;
 pub mod demo;
 pub mod error;
 pub mod jobs;
@@ -19,6 +20,7 @@ pub mod session;
 pub mod tools;
 pub mod util;
 
+pub use batch::{call_tool_batch, parse_batch_request, BatchCall, BatchRequest, MAX_BATCH_CALLS};
 pub use error::ToolError;
 pub use jobs::{JobStatus, JobStore, RenderJob};
 pub use mcp::{McpServer, TOOL_NAMES};
