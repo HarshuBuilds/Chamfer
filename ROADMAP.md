@@ -118,6 +118,14 @@ Branches and versions, multi-agent locks, keyframe curve editing, color grading,
 
 **Gate:** each item ships complete with tests and docs, chosen by post-alpha user feedback; the M6 milestone itself closes only when every M6 task is Done and this statement is demonstrated in the session log or a demo doc.
 
+## M7 — Creator workflow (P-01..P-10)
+
+User-approved creator-workflow pilot wave (P-01..P-10), worked as raw step alongside M5/M6 on 2026-12-22: CLI agent onboarding, agent-surface parity, skill docs, pacing profiles and cut receipts, schema v3 brand kit, review notes, future rules and regeneration lock, reference and taste profile with opt-in `yt-dlp` fetch, the `layered-paper` directing pilot, the cover-frame recipe, and the interop demand note. ADR-025..029 are accepted in `DECISIONS.md`.
+
+**Status (2026-12-22):** M7-01..M7-10 are Done on branch `new-features`. This wave is tracked outside the M5/M6 gates; it does not close them.
+
+**Gate:** every M7 task is Done with tests and docs, ADR-025..029 are accepted, and the full workspace gates pass.
+
 ## v1 scope boundaries
 
 **In scope for v1:** MP4/MOV H.264/AAC in and MP4 out; 1080p and 1080×1920; two video tracks, two audio tracks, one caption/text track; transform, crop, opacity, color adjustments, hue/saturation, color wheels, RGB curves, tint, blur, sharpen, vignette, grain, LUT (path or managed name), fades; six transitions; titles and word-level captions; per-clip gain, pan, fades, EQ, compressor, noise reduction, ducking, loudness, true peak; keyframes with bezier curves; local analysis (transcription, scenes, beats, silence, loudness, visual embeddings, subject tracking); MCP + HTTP + WebSocket + CLI; egui desktop UI; OTIO/EDL/FCPXML/FCP7 interchange; branches and multi-agent leases; declarative plugin/skill SDK; local bundle with autosave, crash recovery, managed LUTs, branches, plugins, and skill packages.
@@ -126,7 +134,7 @@ Branches and versions, multi-agent locks, keyframe curve editing, color grading,
 
 ## How progress is tracked
 
-- [`PROGRESS.md`](PROGRESS.md) holds the live task board (90 tasks across M0-M6), the active task, the next up to five tasks, blockers, handoff notes, and the session log.
+- [`PROGRESS.md`](PROGRESS.md) holds the live task board (100 tasks across M0-M7), the active task, the next up to five tasks, blockers, handoff notes, and the session log.
 - [`AGENTS.md`](AGENTS.md) defines the mandatory workflow every agent follows at the start and end of each session.
 - [`DECISIONS.md`](DECISIONS.md) records locked architecture decisions.
 - `scripts/progress.ps1` validates `PROGRESS.md`; CI enforces it on every push and pull request.
