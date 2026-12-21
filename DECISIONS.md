@@ -35,6 +35,11 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 | [022](#adr-022--content-keyed-export-segment-cache) | Content-keyed export segment cache | Accepted | 2026-12-21 |
 | [023](#adr-023--non-atomic-per-call-tool-batches) | Non-atomic per-call tool batches | Accepted | 2026-12-21 |
 | [024](#adr-024--desktop-command-palette-and-versioned-shortcut-map) | Desktop command palette and versioned shortcut map | Accepted | 2026-12-21 |
+| [025](#adr-025--cli-agent-onboarding-keeps-chamfer-as-the-mcp-server) | CLI agent onboarding keeps Chamfer as the MCP server | Accepted | 2026-12-22 |
+| [026](#adr-026--creator-metadata-brand-kit-notes-rules-and-references-in-model-schema-v3) | Creator metadata (brand kit, notes, rules, references) in model schema v3 | Accepted | 2026-12-22 |
+| [027](#adr-027--motion-graphics-pilot-is-one-original-style-on-the-existing-evaluator) | Motion-graphics pilot is one original style on the existing evaluator | Accepted | 2026-12-22 |
+| [028](#adr-028--deterministic-pacing-profiles-retake-detection-and-cut-receipts) | Deterministic pacing profiles, retake detection, and cut receipts | Accepted | 2026-12-22 |
+| [029](#adr-029--filmcraft-and-mpl-20-boundary) | FilmCraft and MPL-2.0 boundary | Accepted | 2026-12-22 |
 
 ---
 
@@ -323,6 +328,66 @@ Locked architecture and product decisions for Chamfer, recorded as lightweight A
 **Decision.** `chamfer-ui::palette` adds a client-side command palette opened with `Ctrl+K` or the top-bar **Palette** button. Entries are eight `ui:*` actions that reuse the same `ChamferApp` op/args builders as the desktop controls, followed by every `TOOL_NAMES` tool as `tool:<name>` with its descriptor and default `{}` arguments. Search is multi-token and case-insensitive, ranked title-exact, title-prefix, title-contains, id, then description/category. Every entry is enabled or disabled with a concrete reason: no project open, actor revoked, permission mode/scope rejecting the tool's class, or an unmet UI precondition (nothing to undo/redo, playhead outside a clip, no selected clip, nothing to delete/trim, empty export path). Running a tool entry calls `UiBackend::call` (the same `call_tool` path as MCP/HTTP/CLI); running a UI entry calls the same `submit`/action methods as the UI. Each executed entry with a tool equivalent records `PaletteInvocation` with a ready-to-copy CLI command (`chamfer tool call "<bundle>" <tool> --args '<compact json>' --actor <name> --mode <mode>`) and a JSON-RPC 2.0 `tools/call` request; Redo and Save have no tool equivalent and report `No CLI/MCP tool equivalent`. Shortcuts are stored per user in `<config_dir>/shortcuts.json` (`schema` implied by `version: 1`, `shortcuts: {action_id: chord}`), written atomically via a temp file and rename. `ShortcutMap::load` falls back to defaults on missing, corrupt, or wrong-version files; unknown, invalid, or conflicting rows are ignored individually so defaults survive. `ShortcutMap::set_binding` rejects unknown actions, unparsable chords, and chords already bound to another action. Global shortcut handling reads the map from key events: `command_palette` toggles the palette even with no project open or a focused text field; every other shortcut requires an open project, a closed palette, and no focused text input. Legacy `shortcuts_executed` strings are preserved for diagnostics/tests.
 
 **Consequences.** The palette cannot bypass actor permissions, lock checks, audit rows, or undo history because UI entries go through the existing op/action paths and tool entries go through the shared tool bus. Copy CLI/MCP is always derived from the exact arguments the UI action submitted, so a copied command reproduces the same change (subject to the same revision check). Tool entries launched from the palette use `{}` arguments and may fail argument validation; the palette is a discovery/launcher surface, and Copy CLI/MCP is how a caller edits arguments. New tools appear in the palette automatically; new shortcuts require adding a `SHORTCUT_ACTIONS` row, after which old `shortcuts.json` files still load with the default binding. Because conflicting rows are dropped rather than reordered, hand-edited files with duplicate chords fall back to the default for the later row.
+
+---
+
+## ADR-025 — CLI agent onboarding keeps Chamfer as the MCP server
+
+**Status:** Accepted · 2026-12-22
+
+**Context.** Local CLI coding agents (Claude Code, Codex, Gemini/Antigravity, OpenCode) are a common way to drive MCP servers. Chamfer already offers `chamfer setup mcp --client claude|cursor|vscode`, but it does not detect installed CLI agents, report versions or credentials, or print a connect prompt. Another editor adds a detection-and-prompt onboarding flow; its code and wording stay out of Chamfer.
+
+**Decision.** `chamfer setup agent --client <claude-code|codex|gemini|opencode|cursor|vscode|claude-desktop>` detects the agent executable on `PATH` (or `--bin-dir`), reads its `--version` first line, looks for credentials in vendor environment variables or known sign-in files (never reads their contents), and prints or merges only the `chamfer` MCP entry. The default is print-only; `--write` merges the entry for JSON-config clients, and Codex/OpenCode get a paste-ready snippet because their config formats differ. Malformed or non-object configs are refused without writing. The report includes a paste-ready original connect prompt and the skill docs path. Chamfer stays an MCP server started by the client; it does not host or sandbox other agents and never passes permissive flags such as `--allow-all-tools` or `--dangerously-skip-permissions`. Existing permission modes, actor tokens, and allowlists are unchanged.
+
+**Consequences.** No engine change and no new dependency. Onboarding is one CLI command with tests for print, merge, malformed-config refusal, and the non-destructive default. Docs live in `docs/mcp-setup.md`. New clients only need a row in `AgentClient`.
+
+---
+
+## ADR-026 — Creator metadata (brand kit, notes, rules, references) in model schema v3
+
+**Status:** Accepted · 2026-12-22
+
+**Context.** The model (ADR-010, schema v2) has assets, sequences, tracks, clips, effects, captions, and transitions, but no place for the creator context that short-form work depends on: brand colours and fonts, reviewer notes that must carry into the next build, rules for future builds, per-clip regeneration locks, and a reference/taste profile. Storing these outside the document would bypass validation and undo.
+
+**Decision.** Bump `MODEL_SCHEMA_VERSION` to 3 and add serde-defaulted fields to the document: `Project.brand_kit` (`BrandKit`: name, hex palette, display/body font names, caption style, logo path, tone, extra params), `Project.review_notes` (`ReviewNote`: id, author, text, optional tick, optional clip id, resolved flag and resolution), `Project.future_rules` (`FutureRule`: id, text, active), `Project.taste` (`TasteProfile`: written summary plus `ReferenceItem` entries with local path or URL, kind, tags, 1–5 rating, summary, and metadata params), and `Clip.regen_locked` (default `false`). Types are newtyped IDs, time uses `Tick`, and validation rejects bad hex colours, empty text, duplicate IDs, and ratings outside 1–5. Every mutation is a typed op through the command bus (`SetBrandKit`, `ClearBrandKit`, `AddReviewNote`, `ResolveReviewNote`, `RemoveReviewNote`, `AddFutureRule`, `RemoveFutureRule`, `AddReference`, `RateReference`, `RemoveReference`, `SetTasteSummary`, `SetClipRegenLock`), with inverse-diff undo restoration. `project_inspect` returns one compact document view with brand kit, open notes, rules, references, locked clips, and brief context; recipes skip `regen_locked` clips and append open notes and active rules to the shortform brief. Media and logos stay on disk as referenced paths; no media is copied or uploaded.
+
+**Consequences.** Version 2 documents load and migrate to version 3 with defaults (store migration test plus model serde and validation tests). The command bus, locks, permissions, and CLI/MCP tools cover the new fields automatically through `op_apply` and `project_inspect`. The reference profile is deliberately v0: one document-level summary, no background network, and no media copies. A future schema change needs a new ADR and another migration test.
+
+---
+
+## ADR-027 — Motion-graphics pilot is one original style on the existing evaluator
+
+**Status:** Accepted · 2026-12-22
+
+**Context.** A reference editor shows a directing workflow built on a web motion runtime, but its code, assets, and prompts are proprietary. Chamfer already has one evaluator (ADR-004), typed effects, keyframes, and captions, plus deterministic CPU/GPU compositor paths.
+
+**Decision.** Motion graphics in v1 are one original 2.5D style named `layered-paper`, defined only as typed ops in `chamfer-agent::directing`: four camera-move presets (`push-in`, `pull-out`, `pan-left`, `tilt-up`) that add a `transform` effect and linear keyframes; three lighting moods (`warm-afternoon`, `cool-evening`, `soft-studio`) that add `brightness_contrast_saturation` and `tint` effects; and three text presets (`title-card`, `lower-third`, `caption-badge`) expressed as caption style params. The `directing` recipe applies these presets to unlocked video clips and skips `regen_locked` clips with a warning. No Electron, Node, Chromium, Remotion, Three.js, style pack, or new dependency is added. The full preset surface is listed in the `capabilities` tool output under `directing`.
+
+**Consequences.** Preview, export, undo, permissions, and receipts work through the existing op bus and evaluator with no renderer change. Scope is deliberately small; a larger scene or character system requires a new ADR and pilot evidence. Preset values are deterministic constants in code, so golden comparisons stay stable.
+
+---
+
+## ADR-028 — Deterministic pacing profiles, retake detection, and cut receipts
+
+**Status:** Accepted · 2026-12-22
+
+**Context.** Chamfer has transcript, silence, filler, scene, and beat analysis, but no named pause policy, no false-start/stutter/retake pass, and no record of why a cut run removed each range.
+
+**Decision.** Add `chamfer_index::pacing` with pure, deterministic functions over word-timed transcripts: `PacingProfile` (`tight`, `natural`, `conversational`) sets the pause length that triggers shortening and the pause kept; `detect_pacing_cuts` finds stutters (same word repeated within 350 ms), retakes (a one-to-four-word phrase repeated immediately, keeping the second take), false starts (a restart cue before a pause of 400 ms or more), filler words, and long pauses; an optional `VocalEnergy` sample list gates pause cuts to quiet ranges and speech cuts to audible ones. `plan_pacing_cuts` returns a `chamfer.cut_receipt.v0` JSON receipt with profile, duration, kept/removed ticks, and sorted non-overlapping removed ranges with reasons. The `filler-cut` recipe accepts `pacing_profile`; when set, it cuts the receipt ranges and `recipe_run` writes `artifacts/cut-receipt-<revision>.json` and returns its path. No wall-clock dependence, no network, and no vendor prompt or code is used.
+
+**Consequences.** Cut runs are explainable and reproducible from the same transcript and profile. Index functions have unit tests and recipe tests cover profile cuts and receipt files. More cues or profile values need new tests; changing existing thresholds changes receipts, so treat them as versioned behaviour.
+
+---
+
+## ADR-029 — FilmCraft and MPL-2.0 boundary
+
+**Status:** Accepted · 2026-12-22
+
+**Context.** A desktop editor benchmark was checked for feature and interop ideas. Its main code is MIT OR Apache-2.0, but a codec crate depends on `symphonia` (MPL-2.0) and its lockfile resolves 136 git-sourced packages. Chamfer's `deny.toml` allows neither MPL-2.0 nor git sources (`allow-git = []`).
+
+**Decision.** Treat that project as a benchmark and interop peer only. Copy or vendor no code, assets, or configuration from it, and keep Chamfer's `deny.toml` allow list and `allow-git = []` unchanged. Reimplement workflow ideas from written behaviour notes in original code and wording. Interoperability uses published formats only; any future reuse of third-party code requires a new ADR, a file-level licence check, a `NOTICE` entry, and a passing `cargo deny check`.
+
+**Consequences.** Feature decisions and UX notes stay clean-room. The interop demand check is a written note only; no importer or new exchange format is added by this decision.
 
 ---
 
