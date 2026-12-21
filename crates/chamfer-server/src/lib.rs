@@ -8,7 +8,10 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chamfer_agent::{call_tool, ActorConfig, ActorRegistry, McpServer, ProjectSession, ToolError};
+use chamfer_agent::{
+    call_tool, call_tool_batch, parse_batch_request, ActorConfig, ActorRegistry, McpServer,
+    ProjectSession, ToolError,
+};
 use chamfer_time::FrameRate;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -467,6 +470,19 @@ async fn tool_route(
     }
 }
 
+async fn tools_batch_route(
+    State(state): State<AppState>,
+    AxumPath(project): AxumPath<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let actor = authenticate(&state, &headers, None)?;
+    let session = session_for(&state, &project)?;
+    let body = parse_body(&body)?;
+    let request = parse_batch_request(&body).map_err(ApiError::from_tool)?;
+    Ok(Json(call_tool_batch(&session, &actor, &request)))
+}
+
 fn is_tool_arg(tool: &str, key: &str) -> bool {
     matches!(
         (tool, key),
@@ -679,6 +695,10 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/v1/projects", get(list_projects))
         .route("/v1/projects/open", post(open_project))
+        .route(
+            "/v1/projects/{project}/tools/batch",
+            post(tools_batch_route),
+        )
         .route("/v1/projects/{project}/tools/{tool}", post(tool_route))
         .route("/v1/projects/{project}/mcp", post(mcp_route))
         .route("/v1/projects/{project}/ws", get(ws_route))
