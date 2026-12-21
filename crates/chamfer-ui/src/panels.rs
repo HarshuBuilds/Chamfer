@@ -128,6 +128,13 @@ pub fn top_bar(app: &mut ChamferApp, ui: &mut Ui) {
                     if ui.small_button("?").on_hover_text("Shortcuts").clicked() {
                         app.show_help = !app.show_help;
                     }
+                    if ui
+                        .small_button("Palette")
+                        .on_hover_text("Command palette (Ctrl+K)")
+                        .clicked()
+                    {
+                        app.open_palette();
+                    }
                     if ui.small_button("New").clicked() {
                         app.lifecycle.show_new = true;
                     }
@@ -1985,27 +1992,225 @@ pub fn dialogs(app: &mut ChamferApp, ctx: &egui::Context) {
                     .num_columns(2)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
-                        for (keys, action) in [
-                            ("Space", "Play / pause"),
-                            ("J / K / L", "Shuttle reverse / pause / forward"),
-                            ("← / →", "Step 1 frame"),
-                            ("Shift+← / →", "Step 10 frames"),
-                            ("I / O", "Mark loop in / out"),
-                            ("S", "Split at playhead"),
-                            ("Q / W", "Ripple trim to playhead"),
-                            ("V", "Selection tool"),
-                            ("Delete", "Ripple delete"),
-                            ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
-                            ("Ctrl+S", "Save"),
-                            ("Ctrl+E", "Export"),
-                        ] {
+                        for action in crate::palette::SHORTCUT_ACTIONS {
+                            let keys = app
+                                .shortcuts
+                                .binding(action.id)
+                                .unwrap_or(action.default_chord);
                             ui.label(RichText::new(keys).monospace().small().color(theme::ACCENT));
-                            ui.label(RichText::new(action).small().color(theme::TEXT));
+                            ui.label(RichText::new(action.label).small().color(theme::TEXT));
                             ui.end_row();
                         }
                     });
             });
         app.show_help = open;
+    }
+
+    palette_window(app, ctx);
+}
+
+/// Command palette window: search, keyboard navigation, per-entry disabled
+/// reasons, last result, and Copy CLI / Copy MCP.
+pub fn palette_window(app: &mut ChamferApp, ctx: &egui::Context) {
+    use crate::palette::{filtered_indices, PaletteKind};
+
+    if !app.palette.open {
+        return;
+    }
+
+    // Scan navigation keys before drawing so the search field cannot swallow
+    // Enter or Escape first.
+    let events = ctx.input(|input| input.events.clone());
+    let mut delta: i64 = 0;
+    let mut activate = false;
+    let mut close = false;
+    for event in &events {
+        if let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        {
+            if modifiers.ctrl || modifiers.command || modifiers.alt || modifiers.shift {
+                continue;
+            }
+            match key {
+                egui::Key::ArrowDown => delta += 1,
+                egui::Key::ArrowUp => delta -= 1,
+                egui::Key::Enter => activate = true,
+                egui::Key::Escape => close = true,
+                _ => {}
+            }
+        }
+    }
+
+    let entries = app.palette_entries();
+    let filtered = filtered_indices(&entries, &app.palette.query);
+    if filtered.is_empty() {
+        app.palette.selected = 0;
+    } else {
+        let len = filtered.len() as i64;
+        if delta != 0 {
+            let current = app.palette.selected.min(filtered.len() - 1) as i64;
+            app.palette.selected = (current + delta).rem_euclid(len) as usize;
+        }
+        if app.palette.selected >= filtered.len() {
+            app.palette.selected = filtered.len() - 1;
+        }
+    }
+
+    let mut run_id: Option<String> = None;
+    let mut copy_text: Option<String> = None;
+    let mut copy_label: Option<&'static str> = None;
+    let mut open = app.palette.open;
+    egui::Window::new("Command palette")
+        .collapsible(false)
+        .resizable(false)
+        .default_width(560.0)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut app.palette.query)
+                    .id_salt("palette_search")
+                    .hint_text("Search commands and tools...")
+                    .desired_width(520.0),
+            );
+            if app.palette.focus_requested {
+                search.request_focus();
+                app.palette.focus_requested = false;
+            }
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(400.0)
+                .show(ui, |ui| {
+                    if filtered.is_empty() {
+                        ui.label(
+                            RichText::new("No matching commands.")
+                                .small()
+                                .color(theme::MUTED),
+                        );
+                    }
+                    for (row, &idx) in filtered.iter().enumerate() {
+                        let entry = &entries[idx];
+                        let selected = row == app.palette.selected;
+                        ui.horizontal(|ui| {
+                            let title = if selected {
+                                RichText::new(&entry.title).strong().color(theme::ACCENT)
+                            } else {
+                                RichText::new(&entry.title)
+                            };
+                            if ui
+                                .add_enabled(entry.enabled(), egui::Button::new(title))
+                                .on_hover_text(&entry.description)
+                                .clicked()
+                            {
+                                run_id = Some(entry.id.clone());
+                            }
+                            if let Some(shortcut) = &entry.shortcut {
+                                ui.label(
+                                    RichText::new(shortcut)
+                                        .monospace()
+                                        .small()
+                                        .color(theme::MUTED),
+                                );
+                            }
+                            ui.label(
+                                RichText::new(format!("[{}]", entry.category))
+                                    .small()
+                                    .color(theme::MUTED),
+                            );
+                            if let PaletteKind::Tool { .. } = entry.kind {
+                                ui.label(RichText::new("tool call").small().color(theme::MUTED));
+                            }
+                        });
+                        if let Some(reason) = &entry.disabled_reason {
+                            ui.label(
+                                RichText::new(format!("    Disabled: {reason}"))
+                                    .small()
+                                    .color(theme::DANGER),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(format!("    {}", entry.description))
+                                    .small()
+                                    .color(theme::MUTED),
+                            );
+                        }
+                    }
+                });
+            ui.separator();
+            if let Some(run) = &app.palette.last_run {
+                let color = if run.ok { theme::ACCENT } else { theme::DANGER };
+                ui.label(
+                    RichText::new(format!("{}: {}", run.title, run.message))
+                        .small()
+                        .color(color),
+                );
+            } else {
+                ui.label(
+                    RichText::new("Run a command, then copy the equivalent CLI or MCP call.")
+                        .small()
+                        .color(theme::MUTED),
+                );
+            }
+            let invocation = app
+                .palette
+                .last_run
+                .as_ref()
+                .and_then(|run| run.invocation.as_ref());
+            ui.horizontal(|ui| {
+                let can_copy = invocation.is_some();
+                if ui
+                    .add_enabled(can_copy, egui::Button::new("Copy CLI"))
+                    .clicked()
+                {
+                    if let Some(inv) = invocation {
+                        copy_text = Some(inv.cli.clone());
+                        copy_label = Some("CLI");
+                    }
+                }
+                if ui
+                    .add_enabled(can_copy, egui::Button::new("Copy MCP"))
+                    .clicked()
+                {
+                    if let Some(inv) = invocation {
+                        copy_text = serde_json::to_string(&inv.mcp).ok();
+                        copy_label = Some("MCP");
+                    }
+                }
+                if let Some(copied) = &app.palette.copied {
+                    ui.label(
+                        RichText::new(format!("Copied as {copied}"))
+                            .small()
+                            .color(theme::ACCENT),
+                    );
+                } else if app.palette.last_run.is_some() && !can_copy {
+                    ui.label(
+                        RichText::new("No CLI/MCP tool equivalent")
+                            .small()
+                            .color(theme::MUTED),
+                    );
+                }
+            });
+        });
+
+    if open {
+        if let Some(text) = copy_text {
+            ctx.copy_text(text);
+            app.palette.copied = copy_label.map(str::to_owned);
+            ctx.request_repaint();
+        } else if let Some(id) = run_id {
+            app.run_palette_entry(&id);
+        } else if activate && !filtered.is_empty() {
+            if let Some(&idx) = filtered.get(app.palette.selected) {
+                let id = entries[idx].id.clone();
+                app.run_palette_entry(&id);
+            }
+        }
+    }
+    if close || !open {
+        app.close_palette();
     }
 }
 
