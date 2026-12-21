@@ -119,6 +119,7 @@ prints the `{ok, tool, revision, data}` envelope.
 | `tool list [--query TEXT]` | List every agent tool with its description. |
 | `tool schema <TOOL>` | Print the tool's JSON Schema descriptor (`name`, `description`, `inputSchema`). |
 | `tool call <BUNDLE> <TOOL> [--args JSON \| --args-file FILE]` | Call any agent tool through the shared permission and op bus. `--args-file -` reads stdin; the command prints the tool envelope. |
+| `tool batch <BUNDLE> --file FILE` | Run a sequential, non-atomic batch of tool calls from a JSON request (`--file -` reads stdin). Calls run in order through the shared permission/audit/lock path; successful calls stay committed if a later call fails. Prints the batch envelope and exits 1 when any call fails or is skipped (ADR-023; see [mcp-setup.md](mcp-setup.md#batched-tool-calls)). |
 | `recipe list` | List built-in skill recipes and what they do. |
 | `recipe run <BUNDLE> <RECIPE> [--options JSON \| --options-file FILE] [--force] [--wait]` | Run a built-in recipe through the op bus; `--wait` polls render jobs queued by the recipe and reports them under `waited_jobs`. |
 | `analysis start <BUNDLE> [--asset A] [--kinds LIST] [--engine E] [--model-path P] [--text T] [--payload JSON] [--queue-only] [--refresh]` | Run or queue content-hash-cached analysis (`transcript`, `silence`, `scenes`, `beats`, `subjects`). |
