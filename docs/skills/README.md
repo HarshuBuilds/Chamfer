@@ -45,6 +45,17 @@ produces a captioned vertical cut plus variants; the M4 gate demo in
 | `qc-deliver` | [qc-deliver.md](qc-deliver.md) | Run QC and queue a normalized export |
 | `filler-cut` | [filler-cut.md](filler-cut.md) | Cut "um"/"uh" filler words |
 | `shortform` | [shortform.md](shortform.md) | Rushes + brief + music -> vertical + variants |
+| `directing` | [shortform-directing.md](shortform-directing.md) | Apply the layered-paper camera, mood, and text presets |
+| `cover` | [shortform-directing.md](shortform-directing.md) | Export a deterministic cover still with optional text |
+
+## Workflow skill docs
+
+- [shortform-directing.md](shortform-directing.md) - pacing profiles and cut
+  receipts (`filler-cut`), the `layered-paper` directing pilot (`directing`),
+  cover stills (`cover`), and clip regeneration locks.
+- [review-workflow.md](review-workflow.md) - brand kit, review notes,
+  future-build rules, references and taste summary, and regen locks through
+  `project_inspect`, `op_apply`, and the opt-in `reference fetch` command.
 
 ## Sharing skills as packages (M6-08)
 
