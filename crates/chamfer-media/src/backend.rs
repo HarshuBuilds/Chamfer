@@ -1,7 +1,7 @@
 //! `MediaBackend` trait and the FFmpeg sidecar implementation.
 
 use crate::decode::{DecodeOpts, Frame, FrameStream};
-use crate::encode::{EncodeJob, Mp4Encoder};
+use crate::encode::{resolve_video_encoder, EncodeJob, EncoderChoice, Mp4Encoder};
 use crate::error::MediaError;
 use crate::probe::{parse_probe_json, probe_with, validate_v1_supported, MediaProbe};
 use crate::sidecar::{run_capture, Sidecar};
@@ -81,6 +81,13 @@ pub trait MediaBackend: Send + Sync {
     ) -> Result<Option<Box<dyn FrameStream>>, MediaError> {
         let _ = (asset, start_time, opts);
         Ok(None)
+    }
+
+    /// Stable identity of the encoder used for `choice` (codec and toolchain
+    /// version), used to key content-addressed export segment caches.
+    fn encoder_identity(&self, choice: EncoderChoice) -> Result<String, MediaError> {
+        let _ = choice;
+        Ok("generic".into())
     }
 
     /// Concatenate GOP-aligned MP4 video segments and mux optional audio.
@@ -178,6 +185,15 @@ impl MediaBackend for FfmpegBackend {
         let stream =
             crate::decode::Mp4FrameStream::start(&self.sidecar.ffmpeg, asset, start_time, opts)?;
         Ok(Some(Box::new(stream)))
+    }
+
+    fn encoder_identity(&self, choice: EncoderChoice) -> Result<String, MediaError> {
+        let codec = resolve_video_encoder(&self.sidecar.ffmpeg, choice)?;
+        let version = self
+            .sidecar
+            .ffmpeg_version()
+            .unwrap_or_else(|_| "unknown".to_owned());
+        Ok(format!("{codec}@{version}"))
     }
 
     fn concat_segments(
