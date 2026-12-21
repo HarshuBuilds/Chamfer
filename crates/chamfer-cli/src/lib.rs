@@ -4,12 +4,14 @@
 //! through the engine, and commits it crash-safely. Commands support human
 //! output by default and compact machine-readable output with `--json`.
 
+pub mod agent_setup;
 pub mod interchange;
 pub mod m1;
 pub mod onboarding;
 pub mod otio;
 pub mod parity;
 pub mod quick;
+pub mod reference;
 pub mod setup;
 pub mod verify;
 
@@ -181,6 +183,8 @@ pub enum Command {
     Relink(parity::RelinkArgs),
     /// One command from a rushes folder to a captioned, QC'd vertical short.
     Quick(quick::QuickArgs),
+    /// Reference profile: opt-in URL metadata fetch with external yt-dlp.
+    Reference(reference::ReferenceArgs),
     /// Print version, build, target, and FFmpeg information.
     Version,
     /// Check or install the FFmpeg sidecar, MCP client config, or whisper model.
@@ -393,6 +397,7 @@ pub fn execute(cli: Cli) -> Result<String, CliError> {
         Command::Loudness(args) => parity::cmd_loudness(args, json_output),
         Command::Relink(args) => parity::cmd_relink(args, json_output),
         Command::Quick(args) => quick::cmd_quick(args, json_output),
+        Command::Reference(args) => reference::cmd_reference(args, json_output),
         Command::Version => setup::cmd_version(json_output),
         Command::Setup(args) => setup::cmd_setup(&args, json_output),
         Command::Doctor => onboarding::cmd_doctor(json_output),
