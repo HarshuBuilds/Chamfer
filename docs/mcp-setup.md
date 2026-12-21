@@ -1,6 +1,6 @@
 # MCP setup for agents
 
-Chamfer exposes the same 54 tools over MCP (stdio and streamable HTTP), HTTP,
+Chamfer exposes the same 55 tools over MCP (stdio and streamable HTTP), HTTP,
 WebSocket, and the CLI. All surfaces submit typed operations through one
 command bus with permission checks, atomic batches, read-back receipts, and a
 shared undo history. MCP also exposes `tools/batch` (and HTTP
@@ -64,6 +64,53 @@ Defaults and flags:
 Check the environment any time with `chamfer doctor` (FFmpeg, whisper, MCP
 daemon, environment overrides). `--json` is available for scripting; the
 command exits non-zero when a required check (currently FFmpeg) fails.
+
+## CLI agent onboarding: `chamfer setup agent`
+
+For local coding agents (Claude Code, Codex, Gemini/Antigravity, OpenCode) and
+the JSON-config clients, `chamfer setup agent` detects the client, reports
+whether it is installed, its `--version` line, and whether credentials look
+present (vendor environment variables or known sign-in files; file contents
+are never read), and prints or merges only the `chamfer` MCP entry.
+
+```powershell
+# Print-only report: detection, config entry, connect prompt, skill path
+chamfer setup agent --client claude-code --project C:\work\MyVideo.chamfer
+
+# Print just the JSON config (or TOML/JSON snippet for codex/opencode)
+chamfer setup agent --client claude-code --print --project C:\work\MyVideo.chamfer
+
+# Merge the chamfer entry into an existing JSON config
+chamfer setup agent --client cursor --write --project C:\work\MyVideo.chamfer
+chamfer setup agent --client claude-code --write --config-file C:\work\claude.json --project C:\work\MyVideo.chamfer
+chamfer --json setup agent --client gemini --project C:\work\MyVideo.chamfer
+```
+
+| Client | `--write` behaviour | Default config path |
+|---|---|---|
+| `claude-code` | merges the `chamfer` entry | `~/.claude.json` |
+| `gemini` | merges the `chamfer` entry | `~/.gemini/settings.json` |
+| `cursor` | merges the `chamfer` entry | `~/.cursor/mcp.json` |
+| `vscode` | merges the `chamfer` entry | `.vscode/mcp.json` in the current folder |
+| `claude-desktop` | merges the `chamfer` entry | `%APPDATA%\Claude\claude_desktop_config.json` (platform paths on macOS/Linux) |
+| `codex` | print-only TOML snippet | none |
+| `opencode` | print-only JSON snippet | none |
+
+- **The default is print-only.** Nothing is written unless `--write` is passed.
+- `--write` merges only `chamfer`; other servers and top-level keys stay. A
+  malformed JSON file or a non-object section is refused and left untouched.
+- `codex` and `opencode` use non-`mcpServers` formats, so `--write` reports
+  `snippet_only` and never writes; copy the printed snippet by hand.
+- `--print` prints the config JSON for JSON clients and the snippet for
+  `codex`/`opencode`.
+- Detection uses `PATH` (or `--bin-dir DIR`); missing clients never block
+  setup. `--server`, `--name`, `--width`, `--height`, `--fps`, `--actor`,
+  `--mode`, `--token`, and `--allowlist` behave as for `setup mcp`.
+- Chamfer is always the MCP server started by the client. Chamfer never passes
+  permissive agent flags such as `--allow-all-tools` or
+  `--dangerously-skip-permissions`; the actor mode and allowlist apply.
+- The report includes a paste-ready `connect_prompt` and the built-in skill
+  path (`docs/skills/README.md`).
 
 ## Stdio setup (recommended for desktop MCP clients)
 
@@ -213,13 +260,21 @@ sequential batch runner. A request looks like:
   a tool result whose `isError` mirrors `ok` (with the envelope JSON in
   `content[0].text`), and the CLI prints the envelope and exits 1 when `ok`
   is false. The batch is a transport entry point, not a new tool; the tool
-  catalog remains 54 (ADR-023 in [DECISIONS.md](../DECISIONS.md)).
+  catalog remains 55 (ADR-023 in [DECISIONS.md](../DECISIONS.md)).
 
-## Tools (54)
+## Tools (55)
+
+Every MCP tool descriptor has a short `title` and standard MCP `annotations`
+(`readOnlyHint`, `destructiveHint`, `openWorldHint`), so clients can show and
+guard tools before calling them. `chamfer tool list [--mode MODE]` shows each
+tool's title, class, hints, and whether an actor in that mode is `enabled`,
+with a human `reason` when it is not (for example "mode read_only rejects
+write tools"). No tool can change an actor's mode, allowlist, or integration
+settings; those stay in operator configuration and CLI setup.
 
 | Group | Tools |
 |---|---|
-| Read/inspect | `capabilities`, `project_summary`, `timeline_get`, `clip_get`, `media_list`, `media_probe`, `transcript_get`, `scenes_get`, `beats_get`, `history_list`, `presence_get` |
+| Read/inspect | `capabilities`, `project_summary`, `project_inspect`, `timeline_get`, `clip_get`, `media_list`, `media_probe`, `transcript_get`, `scenes_get`, `beats_get`, `history_list`, `presence_get` |
 | Inspect media | `render_frame`, `render_contact_sheet`, `qc_report` |
 | Edit | `op_preview`, `op_apply`, `undo` |
 | Media management | `media_import`, `media_relink` |

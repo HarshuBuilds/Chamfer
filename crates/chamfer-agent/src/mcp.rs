@@ -6,7 +6,7 @@
 //! as the HTTP API.
 
 use crate::batch::{call_tool_batch, parse_batch_request};
-use crate::permissions::ActorConfig;
+use crate::permissions::{tool_class, ActorConfig, ToolClass};
 use crate::session::ProjectSession;
 use crate::tools::call_tool;
 use serde_json::{json, Value};
@@ -20,6 +20,7 @@ pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const TOOL_NAMES: &[&str] = &[
     "capabilities",
     "project_summary",
+    "project_inspect",
     "timeline_get",
     "clip_get",
     "media_list",
@@ -78,12 +79,47 @@ fn empty_schema() -> Value {
     json!({"type": "object", "properties": {}})
 }
 
+/// Human-readable tool title derived from the tool name.
+#[must_use]
+pub fn tool_title(name: &str) -> String {
+    name.split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Standard MCP annotation hints for a tool.
+#[must_use]
+pub fn tool_annotations(name: &str) -> Value {
+    let class = tool_class(name);
+    let read_only = matches!(class, Some(ToolClass::Read | ToolClass::Preview));
+    let destructive = matches!(class, Some(ToolClass::Write));
+    json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "openWorldHint": false
+    })
+}
+
 /// Compact JSON Schemas for the v1 tool set.
 #[must_use]
 pub fn tool_descriptors() -> Vec<Value> {
     let mut tools = Vec::new();
     let mut push = |name: &str, description: &str, schema: Value| {
-        tools.push(json!({"name": name, "description": description, "inputSchema": schema}));
+        tools.push(json!({
+            "name": name,
+            "title": tool_title(name),
+            "description": description,
+            "inputSchema": schema,
+            "annotations": tool_annotations(name)
+        }));
     };
     push(
         "capabilities",
@@ -93,6 +129,11 @@ pub fn tool_descriptors() -> Vec<Value> {
     push(
         "project_summary",
         "Compact project summary: name, sequence, tracks, counts, duration, revision.",
+        empty_schema(),
+    );
+    push(
+        "project_inspect",
+        "One-call document inspect: brand kit, review notes, future rules, taste references, locked clips, and brief text.",
         empty_schema(),
     );
     push(
@@ -817,6 +858,8 @@ pub fn recipe_description(name: &str) -> &'static str {
         "qc-deliver" => "Run QC and optionally queue the export job",
         "filler-cut" => "Remove filler words from a clip into an undoable batch",
         "shortform" => "Assemble a captioned vertical short from rushes, brief, and music, then export variants",
+        "directing" => "Apply the layered-paper motion pilot: camera move, lighting mood, and text preset",
+        "cover" => "Export a deterministic cover still at a chosen time with optional text",
         _ => "Chamfer recipe",
     }
 }
@@ -938,5 +981,70 @@ mod tests {
         assert!(descriptors
             .iter()
             .all(|tool| tool["inputSchema"]["type"] == "object"));
+    }
+
+    #[test]
+    fn tool_descriptors_have_titles_and_standard_hints() {
+        let descriptors = tool_descriptors();
+        for tool in &descriptors {
+            let name = tool["name"].as_str().expect("tool name");
+            let title = tool["title"].as_str().unwrap_or_default();
+            assert!(!title.is_empty(), "missing title for {name}");
+            let annotations = tool["annotations"].as_object().expect("annotations");
+            assert!(
+                annotations
+                    .get("readOnlyHint")
+                    .is_some_and(Value::is_boolean),
+                "missing readOnlyHint for {name}"
+            );
+            assert!(
+                annotations
+                    .get("destructiveHint")
+                    .is_some_and(Value::is_boolean),
+                "missing destructiveHint for {name}"
+            );
+            assert_eq!(annotations.get("openWorldHint"), Some(&json!(false)));
+        }
+        let by_name = |name: &str| {
+            descriptors
+                .iter()
+                .find(|tool| tool["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("missing tool {name}"))
+        };
+        assert_eq!(
+            by_name("project_inspect")["annotations"]["readOnlyHint"],
+            true
+        );
+        assert_eq!(
+            by_name("project_summary")["annotations"]["readOnlyHint"],
+            true
+        );
+        assert_eq!(by_name("op_preview")["annotations"]["readOnlyHint"], true);
+        assert_eq!(by_name("op_apply")["annotations"]["readOnlyHint"], false);
+        assert_eq!(by_name("op_apply")["annotations"]["destructiveHint"], true);
+        assert_eq!(by_name("project_inspect")["title"], "Project Inspect");
+    }
+
+    #[test]
+    fn agent_surface_exposes_no_self_permission_tools() {
+        for name in TOOL_NAMES {
+            let lower = name.to_ascii_lowercase();
+            for forbidden in [
+                "permission",
+                "allowlist",
+                "actor_set",
+                "set_mode",
+                "mode_set",
+                "integration",
+                "token",
+            ] {
+                assert!(
+                    !lower.contains(forbidden),
+                    "tool '{name}' must not expose self-permission or integration settings"
+                );
+            }
+        }
+        assert!(tool_class("actor_set_mode").is_none());
+        assert!(tool_class("set_allowlist").is_none());
     }
 }

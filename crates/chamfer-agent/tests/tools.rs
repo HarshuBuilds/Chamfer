@@ -269,7 +269,7 @@ fn read_tools_return_compact_data_with_revision() {
         .unwrap()
         .iter()
         .any(|kind| kind == "transform"));
-    assert_eq!(caps.data["tools"].as_array().unwrap().len(), 54);
+    assert_eq!(caps.data["tools"].as_array().unwrap().len(), 55);
     let qc = call_tool(
         &fx.session,
         &a,
@@ -1020,7 +1020,7 @@ fn every_recipe_runs_through_the_op_bus() {
 
     let unknown = call_tool(&fx.session, &a, "recipe_run", json!({"recipe": "nope"})).unwrap_err();
     assert_eq!(unknown.code, "unknown_recipe");
-    assert_eq!(unknown.details["recipes"].as_array().unwrap().len(), 9);
+    assert_eq!(unknown.details["recipes"].as_array().unwrap().len(), 11);
 }
 
 #[test]
@@ -1051,4 +1051,265 @@ fn suggest_mode_recipe_run_returns_proposal_only() {
     );
     let timeline = call_tool(&fx.session, &auto, "timeline_get", json!({})).unwrap();
     assert_eq!(timeline.data["tracks"][0]["clip_count"], 0);
+}
+
+#[test]
+fn filler_cut_pacing_profile_writes_a_cut_receipt() {
+    let a = actor(PermissionMode::Autopilot);
+    let fx = fixture("Pacing", 180, 320);
+    let video = write_dummy(&fx.dir, "video.mp4");
+    add_asset(
+        &fx.session,
+        &a,
+        video_asset("asset-1", &video, 4, 1920, 1080),
+    );
+    add_clip(&fx.session, &a, "V1", "clip-1", "asset-1", 0, 4, 0);
+    let run = call_tool(
+        &fx.session,
+        &a,
+        "recipe_run",
+        json!({
+            "recipe": "filler-cut",
+            "options": {
+                "clip_id": "clip-1",
+                "text": "one um two three um four",
+                "pacing_profile": "tight"
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(run.data["applied"], true);
+    let receipt = &run.data["cut_receipt"];
+    assert_eq!(receipt["schema"], "chamfer.cut_receipt.v0");
+    assert_eq!(receipt["profile"], "tight");
+    assert!(receipt["removed_ticks"].as_i64().unwrap() > 0);
+    assert!(receipt["removed_ranges"].is_array());
+    let path = run.data["cut_receipt_path"].as_str().unwrap();
+    assert!(std::path::Path::new(path).exists());
+    let stored: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(stored, *receipt);
+    let bad = call_tool(
+        &fx.session,
+        &a,
+        "recipe_run",
+        json!({"recipe": "filler-cut", "options": {"pacing_profile": "warp"}}),
+    )
+    .unwrap_err();
+    assert_eq!(bad.code, "invalid_request");
+}
+
+#[test]
+fn cover_recipe_exports_a_deterministic_still_matching_render_frame() {
+    if !ffmpeg_available() {
+        eprintln!("skipping cover_recipe test: ffmpeg/ffprobe not found");
+        return;
+    }
+    let fx = fixture("Cover", 180, 320);
+    let a = actor(PermissionMode::Autopilot);
+    generate_video(&fx.dir.join("clip.mp4"), 180, 320, "1");
+    let source = fx.dir.join("clip.mp4");
+    add_asset(
+        &fx.session,
+        &a,
+        video_asset("asset-1", &source, 1, 180, 320),
+    );
+    add_clip(&fx.session, &a, "V1", "clip-1", "asset-1", 0, 1, 0);
+
+    let output = fx.dir.join("cover.png");
+    let cover = call_tool(
+        &fx.session,
+        &a,
+        "recipe_run",
+        json!({
+            "recipe": "cover",
+            "options": {
+                "time": "0.5s",
+                "text": "Cover Title",
+                "text_preset": "title-card",
+                "output": output.display().to_string()
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(cover.data["applied"], true);
+    let still = &cover.data["cover_still"];
+    assert_eq!(still["width"], 180);
+    assert_eq!(still["height"], 320);
+    assert_eq!(still["mime"], "image/png");
+    let still_path = PathBuf::from(still["path"].as_str().unwrap());
+    assert!(still_path.is_file());
+    assert!(output.is_file(), "cover output must be copied to --output");
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        std::fs::read(&still_path).unwrap(),
+        "cover output must equal the cached still"
+    );
+    assert_eq!(
+        cover.data["cover_output_path"],
+        json!(output.display().to_string())
+    );
+    // The caption op was applied on the timeline.
+    {
+        let bundle = fx.session.bundle.lock().unwrap();
+        assert_eq!(bundle.project().captions.len(), 1);
+    }
+
+    // Direct render_frame at the same time returns the same cached PNG.
+    let half = secs(1).get() / 2;
+    let frame = call_tool(&fx.session, &a, "render_frame", json!({"time_ticks": half})).unwrap();
+    assert_eq!(frame.data["cached"], true);
+    assert_eq!(frame.data["digest"], still["digest"]);
+    assert_eq!(frame.data["key"], still["key"]);
+
+    // Another time without text is deterministic and matches render_frame.
+    let first = call_tool(
+        &fx.session,
+        &a,
+        "recipe_run",
+        json!({"recipe": "cover", "options": {"time": "0.25s"}}),
+    )
+    .unwrap();
+    let second = call_tool(
+        &fx.session,
+        &a,
+        "recipe_run",
+        json!({"recipe": "cover", "options": {"time": "0.25s"}}),
+    )
+    .unwrap();
+    assert_eq!(first.data["applied"], true);
+    assert_eq!(second.data["applied"], true);
+    assert_eq!(
+        first.data["cover_still"]["digest"],
+        second.data["cover_still"]["digest"]
+    );
+    let quarter = secs(1).get() / 4;
+    let direct = call_tool(
+        &fx.session,
+        &a,
+        "render_frame",
+        json!({"time_ticks": quarter}),
+    )
+    .unwrap();
+    assert_eq!(direct.data["digest"], first.data["cover_still"]["digest"]);
+    assert!(
+        first.data["cover_still"]["digest"] != still["digest"],
+        "different time/text gives a different still"
+    );
+}
+
+#[test]
+fn directing_recipe_applies_the_pilot_presets_and_honors_regen_lock() {
+    let fx = fixture("Directing", 180, 320);
+    let a = actor(PermissionMode::Autopilot);
+    let video = write_dummy(&fx.dir, "clip.mp4");
+    add_asset(
+        &fx.session,
+        &a,
+        video_asset("asset-1", &video, 4, 1920, 1080),
+    );
+    add_clip(&fx.session, &a, "V1", "clip-1", "asset-1", 0, 2, 0);
+
+    let before = call_tool(&fx.session, &a, "capabilities", json!({})).unwrap();
+    assert_eq!(before.data["directing"]["style"], "layered-paper");
+    assert_eq!(
+        before.data["directing"]["camera_presets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(
+        before.data["directing"]["lighting_moods"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        before.data["directing"]["text_presets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let applied = call_tool(
+        &fx.session,
+        &a,
+        "recipe_run",
+        json!({
+            "recipe": "directing",
+            "options": {
+                "camera": "push-in",
+                "mood": "warm-afternoon",
+                "text": "Title",
+                "text_preset": "title-card"
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(applied.data["applied"], true);
+    assert_eq!(applied.data["verified"], true);
+    {
+        let bundle = fx.session.bundle.lock().unwrap();
+        let project = bundle.project();
+        assert_eq!(project.captions.len(), 1);
+        let clip = &project.sequence().unwrap().tracks[0].clips[0];
+        assert!(clip.effects.len() >= 3, "camera + two lighting effects");
+        assert!(clip.keyframes.len() >= 2, "camera keyframes");
+    }
+
+    // Unknown presets are rejected before any change.
+    let bad = call_tool(
+        &fx.session,
+        &a,
+        "recipe_run",
+        json!({"recipe": "directing", "options": {"camera": "spin"}}),
+    )
+    .unwrap_err();
+    assert_eq!(bad.code, "invalid_preset");
+    let empty = call_tool(
+        &fx.session,
+        &a,
+        "recipe_run",
+        json!({"recipe": "directing", "options": {}}),
+    )
+    .unwrap_err();
+    assert_eq!(empty.code, "invalid_request");
+
+    // A regeneration-locked clip is skipped with a warning.
+    let revision = fx.session.revision();
+    call_tool(
+        &fx.session,
+        &a,
+        "op_apply",
+        json!({
+            "base_revision": revision,
+            "ops": [{"type": "set_clip_regen_lock", "clip_id": "clip-1", "locked": true}],
+            "intent": "lock clip"
+        }),
+    )
+    .unwrap();
+    let locked = call_tool(
+        &fx.session,
+        &a,
+        "recipe_run",
+        json!({"recipe": "directing", "options": {"mood": "cool-evening"}}),
+    )
+    .unwrap();
+    assert_eq!(locked.data["applied"], true);
+    assert!(locked.data["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning
+            .as_str()
+            .unwrap_or_default()
+            .contains("regeneration-locked")));
+    let inspect = call_tool(&fx.session, &a, "project_inspect", json!({})).unwrap();
+    assert!(inspect.data["regen_locked_clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|id| id == "clip-1"));
 }

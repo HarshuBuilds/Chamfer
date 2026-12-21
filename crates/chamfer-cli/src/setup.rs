@@ -24,6 +24,8 @@ pub enum SetupCommand {
     Ffmpeg(SetupFfmpegArgs),
     /// Write or print an MCP client config that launches chamferd over stdio.
     Mcp(crate::onboarding::SetupMcpArgs),
+    /// Detect a local CLI coding agent or editor and print/merge the Chamfer MCP entry.
+    Agent(crate::agent_setup::SetupAgentArgs),
     /// Find, install, or download a whisper.cpp model for transcript analysis.
     Whisper(crate::onboarding::SetupWhisperArgs),
 }
@@ -104,6 +106,7 @@ pub fn cmd_setup(args: &SetupArgs, json_output: bool) -> Result<String, CliError
         SetupCommand::Check(check) => cmd_setup_check(check, json_output),
         SetupCommand::Ffmpeg(ffmpeg) => cmd_setup_ffmpeg(ffmpeg, json_output),
         SetupCommand::Mcp(mcp) => crate::onboarding::cmd_setup_mcp(mcp, json_output),
+        SetupCommand::Agent(agent) => crate::agent_setup::cmd_setup_agent(agent, json_output),
         SetupCommand::Whisper(whisper) => {
             crate::onboarding::cmd_setup_whisper(whisper, json_output)
         }

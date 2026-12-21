@@ -116,7 +116,7 @@ prints the `{ok, tool, revision, data}` envelope.
 
 | Command | What it does |
 |---|---|
-| `tool list [--query TEXT]` | List every agent tool with its description. |
+| `tool list [--query TEXT] [--mode MODE]` | List every agent tool with its title, class, read-only/destructive hints, and (with `--mode`) whether the mode enables it plus a human reason. |
 | `tool schema <TOOL>` | Print the tool's JSON Schema descriptor (`name`, `description`, `inputSchema`). |
 | `tool call <BUNDLE> <TOOL> [--args JSON \| --args-file FILE]` | Call any agent tool through the shared permission and op bus. `--args-file -` reads stdin; the command prints the tool envelope. |
 | `tool batch <BUNDLE> --file FILE` | Run a sequential, non-atomic batch of tool calls from a JSON request (`--file -` reads stdin). Calls run in order through the shared permission/audit/lock path; successful calls stay committed if a later call fails. Prints the batch envelope and exits 1 when any call fails or is skipped (ADR-023; see [mcp-setup.md](mcp-setup.md#batched-tool-calls)). |
@@ -131,6 +131,20 @@ prints the `{ok, tool, revision, data}` envelope.
 | `variants <BUNDLE> --output-dir DIR [--basename NAME] [--presets LIST] [--scale N] [--focus-x N] [--focus-y N] [--crf N] [--preset NAME] [--target-lufs N] [--true-peak-db N] [--wait]` | Queue 16:9/9:16/1:1/4:5 exports with cover reframing; `--presets` is a comma list of ratio names. |
 | `loudness <BUNDLE> [--target-lufs N] [--true-peak-db N]` | Measure EBU R128 integrated loudness, true peak, per-bus levels, and gain-to-target preview. |
 | `relink <BUNDLE> [--asset ID --path FILE] [--folder DIR] [--dry-run]` | List missing media, relink one asset, or scan a folder for matching file names. |
+| `reference fetch <BUNDLE> <URL> --yes [--title T] [--rating N] [--tag TAG ...] [--summary S] [--yt-dlp PATH] [--timeout-secs N]` | Opt-in reference metadata fetch: one explicit external `yt-dlp --dump-single-json` call with a hard timeout and bounded output, then stores the metadata through `add_reference`. Refuses without `--yes`; no download, no media copy, no background network. |
+
+`recipe run` supports two additional recipes from the creator-workflow pilot:
+`directing` (options `camera`, `mood`, `text`, `text_preset`; applies the
+`layered-paper` presets to unlocked video clips and skips `regen_locked`
+clips) and `cover` (options `time`/`time_ticks`, optional `text`,
+`text_preset`, `width`, `height`, `output`; exports a deterministic still and
+returns its digest in `cover_still`). `filler-cut` accepts `pacing_profile`
+(`tight`, `natural`, `conversational`) and writes
+`artifacts/cut-receipt-<revision>.json`. Brand kit, review notes, future
+rules, references, and clip regen locks are read with `project_inspect` and
+written with `op_apply` ops such as `set_brand_kit`, `add_review_note`,
+`resolve_review_note`, `add_future_rule`, `add_reference`, `rate_reference`,
+`set_taste_summary`, and `set_clip_regen_lock`.
 
 ```powershell
 chamfer --json tool list
@@ -197,6 +211,7 @@ always-visible **Quick** button. Details:
 | `setup check [--json] [--require]` | Check FFmpeg/ffprobe paths and versions, local install dir, hardware encoder probes, selected auto encoder, and hints. `--require` exits non-zero when FFmpeg is missing. |
 | `setup ffmpeg [--install-dir DIR] [--url URL] [--archive FILE] [--from-dir DIR] [--use-system] [--sha256 HEX] [--force] [--json]` | Install FFmpeg/ffprobe into `%LOCALAPPDATA%\Chamfer\ffmpeg` (or `--install-dir`) by download, archive extraction, local folder copy, or copying the system install. |
 | `setup mcp --client claude\|cursor\|vscode [--print] [--config-file FILE] [--project PATH] [--server PATH] [--name NAME] [--width N] [--height N] [--fps N] [--actor NAME] [--mode MODE] [--token TOKEN] [--allowlist DIR ...] [--json]` | Print (`--print`) or merge into the client's standard config a ready-to-run MCP stdio server entry for `chamferd`. Other existing servers and settings are preserved; invalid existing JSON is never overwritten. See [mcp-setup.md](mcp-setup.md#one-command-client-setup-chamfer-setup-mcp). |
+| `setup agent --client claude-code\|codex\|gemini\|opencode\|cursor\|vscode\|claude-desktop [--print] [--write] [--config-file FILE] [--bin-dir DIR] [--project PATH] [--server PATH] [--name NAME] [--width N] [--height N] [--fps N] [--actor NAME] [--mode MODE] [--token TOKEN] [--allowlist DIR ...] [--json]` | Detect a CLI/desktop agent (binary, version line, credential presence), print or merge only the `chamfer` MCP entry, and report a paste-ready connect prompt plus the skill path. Print-only by default; `codex`/`opencode` are snippet-only and never written. Malformed config is refused without writing. See [mcp-setup.md](mcp-setup.md#cli-agent-onboarding-chamfer-setup-agent). |
 | `setup whisper [--model NAME] [--dir DIR] [--model-path FILE] [--from-file FILE] [--download] [--url URL] [--force] [--require] [--json]` | Find an installed whisper.cpp ggml model (`--model-path`, `CHAMFER_WHISPER_MODEL`, or `%LOCALAPPDATA%\Chamfer\whisper\ggml-<model>.bin`), install a local model with `--from-file`, or download with `--download` (default model `base.en`). When missing, prints concrete setup and `CHAMFER_WHISPER_MODEL` hints; `--require` exits non-zero when missing. |
 | `doctor [--json]` | Health report with pass/warn/fail checks for `ffmpeg` (required), `whisper`, `mcp_daemon`, and `environment` overrides, plus hints. Exits 0 when required checks pass (warnings allowed) and 1 with the report on stdout when FFmpeg is missing. |
 

@@ -105,11 +105,11 @@ pub struct SetupMcpArgs {
     pub allowlist: Vec<PathBuf>,
 }
 
-struct McpSetup {
-    client: McpClient,
-    section: &'static str,
-    entry: Value,
-    config: Value,
+pub(crate) struct McpSetup {
+    pub(crate) client: McpClient,
+    pub(crate) section: &'static str,
+    pub(crate) entry: Value,
+    pub(crate) config: Value,
 }
 
 /// `chamfer setup whisper`
@@ -141,12 +141,12 @@ pub struct SetupWhisperArgs {
     pub require: bool,
 }
 
-fn absolute_path(path: &Path) -> Result<PathBuf, CliError> {
+pub(crate) fn absolute_path(path: &Path) -> Result<PathBuf, CliError> {
     std::path::absolute(path)
         .map_err(|err| CliError::Usage(format!("cannot resolve path '{}': {err}", path.display())))
 }
 
-fn home_dir() -> PathBuf {
+pub(crate) fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -212,7 +212,7 @@ fn default_mcp_config_path(client: McpClient) -> PathBuf {
     }
 }
 
-fn validate_actor_field(label: &str, value: &str) -> Result<String, CliError> {
+pub(crate) fn validate_actor_field(label: &str, value: &str) -> Result<String, CliError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Err(CliError::Usage(format!("--{label} must not be empty")));
@@ -225,7 +225,7 @@ fn validate_actor_field(label: &str, value: &str) -> Result<String, CliError> {
     Ok(trimmed.to_owned())
 }
 
-fn build_mcp_setup(args: &SetupMcpArgs) -> Result<McpSetup, CliError> {
+pub(crate) fn build_mcp_setup(args: &SetupMcpArgs) -> Result<McpSetup, CliError> {
     if args.width == 0 || args.height == 0 {
         return Err(CliError::Usage(
             "--width and --height must be positive".into(),
@@ -318,7 +318,11 @@ fn build_mcp_setup(args: &SetupMcpArgs) -> Result<McpSetup, CliError> {
 
 /// Merge the Chamfer server entry into a client config file without clobbering
 /// other servers or settings. Returns `(created, replaced)`.
-fn write_mcp_config(path: &Path, section: &str, entry: &Value) -> Result<(bool, bool), CliError> {
+pub(crate) fn write_mcp_config(
+    path: &Path,
+    section: &str,
+    entry: &Value,
+) -> Result<(bool, bool), CliError> {
     let existed = path.exists();
     let mut root: Map<String, Value> = if existed {
         let text = std::fs::read_to_string(path)?;

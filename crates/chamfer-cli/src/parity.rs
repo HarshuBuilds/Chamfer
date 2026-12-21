@@ -74,6 +74,9 @@ pub struct ToolListArgs {
     /// Only show tools whose name or description contains this text.
     #[arg(long)]
     pub query: Option<String>,
+    /// Check enabled state against this actor mode (read_only, suggest, edit, autopilot).
+    #[arg(long)]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -413,6 +416,11 @@ pub fn cmd_tool(args: ToolArgs, json_output: bool) -> Result<String, CliError> {
 fn cmd_tool_list(args: &ToolListArgs, json_output: bool) -> Result<String, CliError> {
     let descriptors = tool_descriptors();
     let query = args.query.as_deref().map(str::to_ascii_lowercase);
+    let mode = args
+        .mode
+        .as_deref()
+        .map(|value| value.parse::<PermissionMode>().map_err(CliError::Usage))
+        .transpose()?;
     let mut tools = Vec::new();
     for name in TOOL_NAMES {
         let Some(descriptor) = descriptors
@@ -424,22 +432,62 @@ fn cmd_tool_list(args: &ToolListArgs, json_output: bool) -> Result<String, CliEr
         let description = descriptor["description"].as_str().unwrap_or_default();
         if let Some(needle) = query.as_deref() {
             let matches = name.to_ascii_lowercase().contains(needle)
-                || description.to_ascii_lowercase().contains(needle);
+                || description.to_ascii_lowercase().contains(needle)
+                || descriptor["title"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .contains(needle);
             if !matches {
                 continue;
             }
         }
-        tools.push(json!({"name": name, "description": description}));
+        let class = chamfer_agent::permissions::tool_class(name);
+        let (enabled, reason) = match (class, mode) {
+            (Some(class), Some(mode)) => {
+                match chamfer_agent::permissions::mode_denial(mode, name, class) {
+                    None => (true, format!("enabled: allowed in {} mode", mode.as_str())),
+                    Some(reason) => (false, format!("disabled: {reason}")),
+                }
+            }
+            (Some(chamfer_agent::ToolClass::Read | chamfer_agent::ToolClass::Preview), None) => (
+                true,
+                "enabled: read-only tool; allowed in every mode".to_owned(),
+            ),
+            (Some(class), None) => (
+                true,
+                format!(
+                    "enabled in edit and autopilot modes; requires {} access",
+                    class.as_str()
+                ),
+            ),
+            (None, _) => (false, "disabled: tool has no permission class".to_owned()),
+        };
+        tools.push(json!({
+            "name": name,
+            "title": descriptor["title"],
+            "class": class.map(chamfer_agent::ToolClass::as_str),
+            "read_only": descriptor["annotations"]["readOnlyHint"],
+            "destructive": descriptor["annotations"]["destructiveHint"],
+            "enabled": enabled,
+            "reason": reason,
+            "description": description
+        }));
     }
     if json_output {
-        return crate::json_text(&json!({"count": tools.len(), "tools": tools}));
+        return crate::json_text(&json!({
+            "count": tools.len(),
+            "mode": mode.map(PermissionMode::as_str),
+            "tools": tools
+        }));
     }
     let mut text = String::new();
     for tool in &tools {
         text.push_str(&format!(
-            "{} - {}\n",
+            "{} - {} [{}]\n",
             tool["name"].as_str().unwrap_or_default(),
-            tool["description"].as_str().unwrap_or_default()
+            tool["description"].as_str().unwrap_or_default(),
+            tool["reason"].as_str().unwrap_or_default()
         ));
     }
     Ok(text)
@@ -839,7 +887,7 @@ pub fn cmd_relink(args: RelinkArgs, json_output: bool) -> Result<String, CliErro
     emit_output(&output, json_output)
 }
 
-fn open_session(bundle: &Path) -> Result<Arc<ProjectSession>, CliError> {
+pub(crate) fn open_session(bundle: &Path) -> Result<Arc<ProjectSession>, CliError> {
     Ok(ProjectSession::open(bundle)?)
 }
 
@@ -887,7 +935,7 @@ fn emit_envelope(output: &ToolOutput) -> Result<String, CliError> {
     crate::json_text(&output.to_json())
 }
 
-fn emit_output(output: &ToolOutput, json_output: bool) -> Result<String, CliError> {
+pub(crate) fn emit_output(output: &ToolOutput, json_output: bool) -> Result<String, CliError> {
     if json_output {
         emit_envelope(output)
     } else {

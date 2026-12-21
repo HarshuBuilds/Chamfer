@@ -592,8 +592,10 @@ pub fn migrate_stored_project(value: Value) -> Result<StoredProject, StoreError>
             stored.schema_version, BUNDLE_SCHEMA_VERSION
         )));
     }
-    // Model schema v2 adds serde-defaulted fields on tracks (transitions,
-    // effects, mute/solo); the wrapped JSON needs only its version bumped.
+    // Newer model schemas only add serde-defaulted fields (v2: track
+    // transitions/effects/mute/solo; v3: brand kit, review notes, future
+    // rules, taste profile, clip regeneration lock), so the wrapped JSON
+    // needs only its version bumped.
     if stored.project.schema_version < chamfer_model::MODEL_SCHEMA_VERSION {
         if let Ok(mut project_value) = serde_json::to_value(&stored.project) {
             if let Some(object) = project_value.as_object_mut() {
@@ -767,6 +769,36 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(path.join("project.json")).unwrap()).unwrap();
         assert_eq!(rewritten["schema_version"], 1);
         assert_eq!(rewritten["project"]["name"], "Legacy");
+    }
+
+    #[test]
+    fn migrates_model_v2_document_to_v3_defaults() {
+        let value = serde_json::json!({
+            "schema_version": 1,
+            "revision": 3,
+            "project": {
+                "schema_version": 2,
+                "id": "project-1",
+                "name": "V2 Doc",
+                "assets": [],
+                "sequences": [],
+                "captions": []
+            }
+        });
+        let stored = migrate_stored_project(value).expect("migration should succeed");
+        assert_eq!(
+            stored.project.schema_version,
+            chamfer_model::MODEL_SCHEMA_VERSION
+        );
+        assert_eq!(stored.project.name, "V2 Doc");
+        assert!(stored.project.brand_kit.is_none());
+        assert!(stored.project.review_notes.is_empty());
+        assert!(stored.project.future_rules.is_empty());
+        assert_eq!(stored.project.taste, chamfer_model::TasteProfile::default());
+        stored
+            .project
+            .validate()
+            .expect("migrated project validates");
     }
 
     #[test]

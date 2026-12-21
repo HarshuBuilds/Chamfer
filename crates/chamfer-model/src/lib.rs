@@ -15,7 +15,10 @@ use thiserror::Error;
 /// Current model schema version.
 ///
 /// Version 2 adds track transitions, track effects, and track mute/solo flags.
-pub const MODEL_SCHEMA_VERSION: u32 = 2;
+/// Version 3 adds brand kit metadata, review notes, future-build rules,
+/// per-clip regeneration locks, and the reference/taste profile. All new
+/// fields have serde defaults, so version 2 documents load and migrate.
+pub const MODEL_SCHEMA_VERSION: u32 = 3;
 
 /// Free-form parameter map for effects, captions, and metadata.
 pub type Params = BTreeMap<String, serde_json::Value>;
@@ -125,6 +128,18 @@ define_id!(
     /// Stable identifier for a track transition.
     TransitionId
 );
+define_id!(
+    /// Stable identifier for a review note.
+    ReviewNoteId
+);
+define_id!(
+    /// Stable identifier for a future-build rule.
+    FutureRuleId
+);
+define_id!(
+    /// Stable identifier for a reference item in the taste profile.
+    ReferenceId
+);
 
 /// Errors from model validation.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -187,6 +202,18 @@ pub enum ModelError {
     InvalidCaptionRange(CaptionId),
     #[error("asset '{0}' has negative duration")]
     NegativeAssetDuration(AssetId),
+    #[error("invalid brand kit: {0}")]
+    InvalidBrandKit(String),
+    #[error("duplicate review note id '{0}'")]
+    DuplicateReviewNoteId(ReviewNoteId),
+    #[error("duplicate future rule id '{0}'")]
+    DuplicateFutureRuleId(FutureRuleId),
+    #[error("duplicate reference id '{0}'")]
+    DuplicateReferenceId(ReferenceId),
+    #[error("reference '{0}' has invalid rating {1} (expected 1 to 5)")]
+    InvalidReferenceRating(ReferenceId, u8),
+    #[error("empty text for {0} '{1}'")]
+    EmptyText(&'static str, String),
     #[error("schema serialization failed: {0}")]
     Schema(String),
 }
@@ -379,6 +406,9 @@ pub struct Clip {
     pub effects: Vec<Effect>,
     #[serde(default)]
     pub keyframes: Vec<Keyframe>,
+    /// When true, automatic/agent recipes must not regenerate this clip.
+    #[serde(default)]
+    pub regen_locked: bool,
 }
 
 impl Clip {
@@ -393,6 +423,7 @@ impl Clip {
             source_start: Tick::ZERO,
             effects: Vec::new(),
             keyframes: Vec::new(),
+            regen_locked: false,
         }
     }
 
@@ -561,6 +592,90 @@ impl Caption {
     }
 }
 
+/// Brand kit metadata (schema v3): user-provided colours, fonts, logo, voice.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BrandKit {
+    #[serde(default)]
+    pub name: String,
+    /// Hex colours such as `#f5a623` or `#fff`.
+    #[serde(default)]
+    pub palette: Vec<String>,
+    #[serde(default)]
+    pub display_font: Option<String>,
+    #[serde(default)]
+    pub body_font: Option<String>,
+    /// Preferred caption style name (for example `karaoke`).
+    #[serde(default)]
+    pub caption_style: Option<String>,
+    /// Local path to a logo image the user provides; never uploaded.
+    #[serde(default)]
+    pub logo_path: Option<String>,
+    /// Written tone/voice notes.
+    #[serde(default)]
+    pub tone: Option<String>,
+    /// Extra key/values for future brand fields.
+    #[serde(default)]
+    pub params: Params,
+}
+
+/// A reviewer or agent note attached to a time point or clip (schema v3).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReviewNote {
+    pub id: ReviewNoteId,
+    #[serde(default)]
+    pub author: String,
+    pub text: String,
+    #[serde(default)]
+    pub at: Option<Tick>,
+    #[serde(default)]
+    pub clip_id: Option<ClipId>,
+    #[serde(default)]
+    pub resolved: bool,
+    #[serde(default)]
+    pub resolution: Option<String>,
+}
+
+/// A rule that carries into future builds (schema v3).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FutureRule {
+    pub id: FutureRuleId,
+    pub text: String,
+    #[serde(default = "default_true")]
+    pub active: bool,
+}
+
+/// One reference item in the taste profile v0 (schema v3).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReferenceItem {
+    pub id: ReferenceId,
+    #[serde(default)]
+    pub title: String,
+    /// Local path or URL stored as text; no media is copied.
+    pub source: String,
+    /// `path` or `url` when known.
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Rating from 1 to 5 when rated.
+    #[serde(default)]
+    pub rating: Option<u8>,
+    #[serde(default)]
+    pub summary: String,
+    /// Captured metadata such as duration, resolution, or notes.
+    #[serde(default)]
+    pub metadata: Params,
+}
+
+/// Reference and taste profile v0 (schema v3).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TasteProfile {
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub references: Vec<ReferenceItem>,
+}
+
 /// Top-level project document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
@@ -574,6 +689,14 @@ pub struct Project {
     pub sequences: Vec<Sequence>,
     #[serde(default)]
     pub captions: Vec<Caption>,
+    #[serde(default)]
+    pub brand_kit: Option<BrandKit>,
+    #[serde(default)]
+    pub review_notes: Vec<ReviewNote>,
+    #[serde(default)]
+    pub future_rules: Vec<FutureRule>,
+    #[serde(default)]
+    pub taste: TasteProfile,
 }
 
 fn default_schema_version() -> u32 {
@@ -608,6 +731,10 @@ impl Project {
             assets: Vec::new(),
             sequences: vec![sequence],
             captions: Vec::new(),
+            brand_kit: None,
+            review_notes: Vec::new(),
+            future_rules: Vec::new(),
+            taste: TasteProfile::default(),
         }
     }
 
@@ -621,6 +748,10 @@ impl Project {
             assets: Vec::new(),
             sequences: Vec::new(),
             captions: Vec::new(),
+            brand_kit: None,
+            review_notes: Vec::new(),
+            future_rules: Vec::new(),
+            taste: TasteProfile::default(),
         }
     }
 
@@ -710,6 +841,16 @@ impl Project {
         end
     }
 
+    /// True for `#rgb` or `#rrggbb` hex colours.
+    #[must_use]
+    pub fn is_hex_colour(value: &str) -> bool {
+        let hex = value.trim();
+        let Some(digits) = hex.strip_prefix('#') else {
+            return false;
+        };
+        matches!(digits.len(), 3 | 6) && digits.chars().all(|c| c.is_ascii_hexdigit())
+    }
+
     /// Validate all structural invariants of the document.
     pub fn validate(&self) -> Result<(), ModelError> {
         if self.schema_version != MODEL_SCHEMA_VERSION {
@@ -723,6 +864,79 @@ impl Project {
         }
         if self.id.is_empty() {
             return Err(ModelError::EmptyId("project"));
+        }
+
+        if let Some(kit) = &self.brand_kit {
+            for colour in &kit.palette {
+                if !Self::is_hex_colour(colour) {
+                    return Err(ModelError::InvalidBrandKit(format!(
+                        "palette entry '{colour}' is not a hex colour"
+                    )));
+                }
+            }
+            for (label, value) in [
+                ("display_font", kit.display_font.as_ref()),
+                ("body_font", kit.body_font.as_ref()),
+                ("caption_style", kit.caption_style.as_ref()),
+                ("logo_path", kit.logo_path.as_ref()),
+                ("tone", kit.tone.as_ref()),
+            ] {
+                if value.is_some_and(|text| text.trim().is_empty()) {
+                    return Err(ModelError::InvalidBrandKit(format!(
+                        "{label} must not be empty when set"
+                    )));
+                }
+            }
+        }
+
+        let mut note_ids = BTreeSet::new();
+        for note in &self.review_notes {
+            if note.id.is_empty() {
+                return Err(ModelError::EmptyId("review note"));
+            }
+            if note.text.trim().is_empty() {
+                return Err(ModelError::EmptyText("review note", note.id.to_string()));
+            }
+            if !note_ids.insert(note.id.clone()) {
+                return Err(ModelError::DuplicateReviewNoteId(note.id.clone()));
+            }
+        }
+
+        let mut rule_ids = BTreeSet::new();
+        for rule in &self.future_rules {
+            if rule.id.is_empty() {
+                return Err(ModelError::EmptyId("future rule"));
+            }
+            if rule.text.trim().is_empty() {
+                return Err(ModelError::EmptyText("future rule", rule.id.to_string()));
+            }
+            if !rule_ids.insert(rule.id.clone()) {
+                return Err(ModelError::DuplicateFutureRuleId(rule.id.clone()));
+            }
+        }
+
+        let mut reference_ids = BTreeSet::new();
+        for reference in &self.taste.references {
+            if reference.id.is_empty() {
+                return Err(ModelError::EmptyId("reference"));
+            }
+            if reference.source.trim().is_empty() {
+                return Err(ModelError::EmptyText(
+                    "reference source",
+                    reference.id.to_string(),
+                ));
+            }
+            if let Some(rating) = reference.rating {
+                if !(1..=5).contains(&rating) {
+                    return Err(ModelError::InvalidReferenceRating(
+                        reference.id.clone(),
+                        rating,
+                    ));
+                }
+            }
+            if !reference_ids.insert(reference.id.clone()) {
+                return Err(ModelError::DuplicateReferenceId(reference.id.clone()));
+            }
         }
 
         let mut asset_ids = BTreeSet::new();
@@ -1188,5 +1402,166 @@ mod tests {
         assert_eq!(project.duration(), Tick::ZERO);
         project.validate().unwrap();
         assert_eq!(TICKS_PER_SECOND, 254_016_000_000);
+    }
+
+    #[test]
+    fn schema_v3_fields_default_and_round_trip() {
+        let mut project = sample_project();
+        assert_eq!(MODEL_SCHEMA_VERSION, 3);
+        assert!(project.brand_kit.is_none());
+        assert!(project.review_notes.is_empty());
+        assert!(project.future_rules.is_empty());
+        assert_eq!(project.taste, TasteProfile::default());
+        let clip = &project.sequence().unwrap().tracks[0].clips[0];
+        assert!(!clip.regen_locked);
+
+        project.brand_kit = Some(BrandKit {
+            name: "Studio".into(),
+            palette: vec!["#f5a623".into(), "#fff".into()],
+            display_font: Some("Inter Bold".into()),
+            body_font: Some("Inter".into()),
+            caption_style: Some("karaoke".into()),
+            logo_path: Some("brand/logo.png".into()),
+            tone: Some("Direct, warm, no hype.".into()),
+            params: Params::new(),
+        });
+        project.review_notes.push(ReviewNote {
+            id: ReviewNoteId::new("note-1"),
+            author: "Alex".into(),
+            text: "Tighten the intro".into(),
+            at: Some(tick(1)),
+            clip_id: Some(ClipId::new("clip-1")),
+            resolved: false,
+            resolution: None,
+        });
+        project.future_rules.push(FutureRule {
+            id: FutureRuleId::new("rule-1"),
+            text: "Keep captions under four words".into(),
+            active: true,
+        });
+        project.taste.references.push(ReferenceItem {
+            id: ReferenceId::new("ref-1"),
+            title: "Reference edit".into(),
+            source: "https://example.test/video".into(),
+            kind: Some("url".into()),
+            tags: vec!["pacing".into()],
+            rating: Some(4),
+            summary: "Fast cold open".into(),
+            metadata: Params::new(),
+        });
+        project.taste.summary = "Fast cuts, clean captions.".into();
+        project
+            .find_clip_mut(&ClipId::new("clip-1"))
+            .unwrap()
+            .regen_locked = true;
+        project.validate().unwrap();
+        let json = serde_json::to_string(&project).unwrap();
+        let decoded: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, project);
+        assert!(
+            decoded
+                .find_clip(&ClipId::new("clip-1"))
+                .unwrap()
+                .1
+                .regen_locked
+        );
+    }
+
+    #[test]
+    fn schema_v2_document_defaults_new_fields() {
+        let mut value = serde_json::to_value(sample_project()).unwrap();
+        value["schema_version"] = serde_json::json!(2);
+        value.as_object_mut().unwrap().remove("brand_kit");
+        value.as_object_mut().unwrap().remove("review_notes");
+        value.as_object_mut().unwrap().remove("future_rules");
+        value.as_object_mut().unwrap().remove("taste");
+        for track in value["sequences"][0]["tracks"].as_array_mut().unwrap() {
+            for clip in track["clips"].as_array_mut().unwrap() {
+                clip.as_object_mut().unwrap().remove("regen_locked");
+            }
+        }
+        let decoded: Project = serde_json::from_value(value).unwrap();
+        assert!(decoded.brand_kit.is_none());
+        assert!(decoded.review_notes.is_empty());
+        assert!(decoded.future_rules.is_empty());
+        assert_eq!(decoded.taste, TasteProfile::default());
+        assert!(!decoded.sequence().unwrap().tracks[0].clips[0].regen_locked);
+    }
+
+    #[test]
+    fn schema_v3_validation_rejects_bad_metadata() {
+        let mut project = sample_project();
+        let kit = BrandKit {
+            palette: vec!["orange".into()],
+            ..BrandKit::default()
+        };
+        project.brand_kit = Some(kit);
+        assert!(matches!(
+            project.validate(),
+            Err(ModelError::InvalidBrandKit(_))
+        ));
+        let kit = BrandKit {
+            display_font: Some("  ".into()),
+            ..BrandKit::default()
+        };
+        project.brand_kit = Some(kit);
+        assert!(matches!(
+            project.validate(),
+            Err(ModelError::InvalidBrandKit(_))
+        ));
+
+        let mut project = sample_project();
+        project.review_notes.push(ReviewNote {
+            id: ReviewNoteId::new("note-1"),
+            author: "Alex".into(),
+            text: "   ".into(),
+            at: None,
+            clip_id: None,
+            resolved: false,
+            resolution: None,
+        });
+        assert!(matches!(
+            project.validate(),
+            Err(ModelError::EmptyText("review note", _))
+        ));
+        project.review_notes[0].text = "Do this".into();
+        project.validate().unwrap();
+        let duplicate = project.review_notes[0].clone();
+        project.review_notes.push(duplicate);
+        assert!(matches!(
+            project.validate(),
+            Err(ModelError::DuplicateReviewNoteId(_))
+        ));
+
+        let mut project = sample_project();
+        project.future_rules.push(FutureRule {
+            id: FutureRuleId::new("rule-1"),
+            text: "Keep it short".into(),
+            active: true,
+        });
+        let duplicate = project.future_rules[0].clone();
+        project.future_rules.push(duplicate);
+        assert!(matches!(
+            project.validate(),
+            Err(ModelError::DuplicateFutureRuleId(_))
+        ));
+
+        let mut project = sample_project();
+        project.taste.references.push(ReferenceItem {
+            id: ReferenceId::new("ref-1"),
+            title: "Bad rating".into(),
+            source: "clip.mp4".into(),
+            kind: Some("path".into()),
+            tags: Vec::new(),
+            rating: Some(6),
+            summary: String::new(),
+            metadata: Params::new(),
+        });
+        assert!(matches!(
+            project.validate(),
+            Err(ModelError::InvalidReferenceRating(_, 6))
+        ));
+        project.taste.references[0].rating = Some(5);
+        project.validate().unwrap();
     }
 }

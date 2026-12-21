@@ -9,6 +9,7 @@
 pub mod captions;
 pub mod detect;
 pub mod embed;
+pub mod pacing;
 pub mod tracking;
 pub mod whisper;
 

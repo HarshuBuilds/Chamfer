@@ -336,7 +336,7 @@ async fn mcp_http_transport_speaks_json_rpc_and_uses_tool_permissions() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 54);
+    assert_eq!(names.len(), 55);
     for expected in [
         "capabilities",
         "project_summary",
@@ -461,7 +461,7 @@ async fn mcp_http_transport_speaks_json_rpc_and_uses_tool_permissions() {
         Some(json!({"jsonrpc": "2.0", "id": 7, "method": "prompts/list"})),
     )
     .await;
-    assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 9);
+    assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 11);
 
     let (_, unknown) = call(
         &app,

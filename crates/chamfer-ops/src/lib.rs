@@ -6,8 +6,9 @@
 //! (ADR-003).
 
 use chamfer_model::{
-    Asset, AssetId, Caption, CaptionId, Clip, ClipId, Effect, EffectId, Interpolation, Keyframe,
-    KeyframeId, ModelError, Params, Project, Sequence, Track, TrackId, Transition, TransitionId,
+    Asset, AssetId, BrandKit, Caption, CaptionId, Clip, ClipId, Effect, EffectId, FutureRule,
+    FutureRuleId, Interpolation, Keyframe, KeyframeId, ModelError, Params, Project, ReferenceId,
+    ReferenceItem, ReviewNote, ReviewNoteId, Sequence, Track, TrackId, Transition, TransitionId,
 };
 use chamfer_time::Tick;
 use chamfer_time::TimeRange;
@@ -186,6 +187,59 @@ pub enum Op {
         muted: Option<bool>,
         solo: Option<bool>,
     },
+    /// Set or replace the project brand kit (schema v3).
+    SetBrandKit {
+        kit: BrandKit,
+    },
+    /// Remove the project brand kit.
+    ClearBrandKit,
+    /// Add a review note.
+    AddReviewNote {
+        note: ReviewNote,
+    },
+    /// Mark a review note resolved (optionally recording how).
+    ResolveReviewNote {
+        note_id: ReviewNoteId,
+        #[serde(default)]
+        resolution: Option<String>,
+    },
+    /// Remove a review note.
+    RemoveReviewNote {
+        note_id: ReviewNoteId,
+    },
+    /// Add a rule that carries into future builds.
+    AddFutureRule {
+        rule: FutureRule,
+    },
+    /// Remove a future-build rule.
+    RemoveFutureRule {
+        rule_id: FutureRuleId,
+    },
+    /// Add a reference item to the taste profile.
+    AddReference {
+        reference: ReferenceItem,
+    },
+    /// Rate (1 to 5, or `null` to clear) and/or annotate a reference item.
+    RateReference {
+        reference_id: ReferenceId,
+        #[serde(default)]
+        rating: Option<u8>,
+        #[serde(default)]
+        summary: Option<String>,
+    },
+    /// Remove a reference item from the taste profile.
+    RemoveReference {
+        reference_id: ReferenceId,
+    },
+    /// Set the written taste summary.
+    SetTasteSummary {
+        summary: String,
+    },
+    /// Lock or unlock a clip against automatic regeneration.
+    SetClipRegenLock {
+        clip_id: ClipId,
+        locked: bool,
+    },
 }
 
 /// A batch of ops applied atomically against a document revision.
@@ -268,6 +322,20 @@ pub enum OpError {
     DuplicateKeyframe(KeyframeId, ClipId),
     #[error("keyframe '{0}' not found on clip '{1}'")]
     KeyframeNotFound(KeyframeId, ClipId),
+    #[error("duplicate review note id '{0}'")]
+    DuplicateReviewNote(ReviewNoteId),
+    #[error("review note '{0}' not found")]
+    ReviewNoteNotFound(ReviewNoteId),
+    #[error("duplicate future rule id '{0}'")]
+    DuplicateFutureRule(FutureRuleId),
+    #[error("future rule '{0}' not found")]
+    FutureRuleNotFound(FutureRuleId),
+    #[error("duplicate reference id '{0}'")]
+    DuplicateReference(ReferenceId),
+    #[error("reference '{0}' not found")]
+    ReferenceNotFound(ReferenceId),
+    #[error("reference '{0}' has invalid rating {1} (expected 1 to 5)")]
+    InvalidReferenceRating(ReferenceId, u8),
     #[error("cannot split clip '{clip}' at {at}: clip range is [{start}, {end})")]
     InvalidSplit {
         clip: ClipId,
@@ -696,6 +764,58 @@ pub fn invert_batch(
                     });
                 }
             }
+        }
+    }
+
+    // Restore brand kit, review notes, future rules, and taste profile edits.
+    if before.brand_kit != after.brand_kit {
+        if let Some(kit) = &before.brand_kit {
+            ops.push(Op::SetBrandKit { kit: kit.clone() });
+        } else {
+            ops.push(Op::ClearBrandKit);
+        }
+    }
+    for new in &after.review_notes {
+        if !before.review_notes.iter().any(|old| old == new) {
+            ops.push(Op::RemoveReviewNote {
+                note_id: new.id.clone(),
+            });
+        }
+    }
+    for old in &before.review_notes {
+        if !after.review_notes.iter().any(|new| new == old) {
+            ops.push(Op::AddReviewNote { note: old.clone() });
+        }
+    }
+    for new in &after.future_rules {
+        if !before.future_rules.iter().any(|old| old == new) {
+            ops.push(Op::RemoveFutureRule {
+                rule_id: new.id.clone(),
+            });
+        }
+    }
+    for old in &before.future_rules {
+        if !after.future_rules.iter().any(|new| new == old) {
+            ops.push(Op::AddFutureRule { rule: old.clone() });
+        }
+    }
+    if before.taste.summary != after.taste.summary {
+        ops.push(Op::SetTasteSummary {
+            summary: before.taste.summary.clone(),
+        });
+    }
+    for new in &after.taste.references {
+        if !before.taste.references.iter().any(|old| old == new) {
+            ops.push(Op::RemoveReference {
+                reference_id: new.id.clone(),
+            });
+        }
+    }
+    for old in &before.taste.references {
+        if !after.taste.references.iter().any(|new| new == old) {
+            ops.push(Op::AddReference {
+                reference: old.clone(),
+            });
         }
     }
 
@@ -1358,6 +1478,127 @@ fn apply_op(project: &mut Project, op: &Op) -> Result<String, OpError> {
             }
             Ok(format!("set_track_audio {track_id}"))
         }
+        Op::SetBrandKit { kit } => {
+            project.brand_kit = Some(kit.clone());
+            Ok(format!("set_brand_kit {}", kit.name))
+        }
+        Op::ClearBrandKit => {
+            project.brand_kit = None;
+            Ok("clear_brand_kit".to_owned())
+        }
+        Op::AddReviewNote { note } => {
+            if project
+                .review_notes
+                .iter()
+                .any(|existing| existing.id == note.id)
+            {
+                return Err(OpError::DuplicateReviewNote(note.id.clone()));
+            }
+            project.review_notes.push(note.clone());
+            Ok(format!("add_review_note {}", note.id))
+        }
+        Op::ResolveReviewNote {
+            note_id,
+            resolution,
+        } => {
+            let note = project
+                .review_notes
+                .iter_mut()
+                .find(|note| &note.id == note_id)
+                .ok_or_else(|| OpError::ReviewNoteNotFound(note_id.clone()))?;
+            note.resolved = true;
+            note.resolution = resolution.clone();
+            Ok(format!("resolve_review_note {note_id}"))
+        }
+        Op::RemoveReviewNote { note_id } => {
+            let position = project
+                .review_notes
+                .iter()
+                .position(|note| &note.id == note_id)
+                .ok_or_else(|| OpError::ReviewNoteNotFound(note_id.clone()))?;
+            project.review_notes.remove(position);
+            Ok(format!("remove_review_note {note_id}"))
+        }
+        Op::AddFutureRule { rule } => {
+            if project
+                .future_rules
+                .iter()
+                .any(|existing| existing.id == rule.id)
+            {
+                return Err(OpError::DuplicateFutureRule(rule.id.clone()));
+            }
+            project.future_rules.push(rule.clone());
+            Ok(format!("add_future_rule {}", rule.id))
+        }
+        Op::RemoveFutureRule { rule_id } => {
+            let position = project
+                .future_rules
+                .iter()
+                .position(|rule| &rule.id == rule_id)
+                .ok_or_else(|| OpError::FutureRuleNotFound(rule_id.clone()))?;
+            project.future_rules.remove(position);
+            Ok(format!("remove_future_rule {rule_id}"))
+        }
+        Op::AddReference { reference } => {
+            if project
+                .taste
+                .references
+                .iter()
+                .any(|existing| existing.id == reference.id)
+            {
+                return Err(OpError::DuplicateReference(reference.id.clone()));
+            }
+            project.taste.references.push(reference.clone());
+            Ok(format!("add_reference {}", reference.id))
+        }
+        Op::RateReference {
+            reference_id,
+            rating,
+            summary,
+        } => {
+            let reference = project
+                .taste
+                .references
+                .iter_mut()
+                .find(|reference| &reference.id == reference_id)
+                .ok_or_else(|| OpError::ReferenceNotFound(reference_id.clone()))?;
+            if let Some(rating) = rating {
+                if !(1..=5).contains(rating) {
+                    return Err(OpError::InvalidReferenceRating(
+                        reference_id.clone(),
+                        *rating,
+                    ));
+                }
+                reference.rating = Some(*rating);
+            } else {
+                reference.rating = None;
+            }
+            if let Some(summary) = summary {
+                reference.summary = summary.clone();
+            }
+            Ok(format!("rate_reference {reference_id}"))
+        }
+        Op::RemoveReference { reference_id } => {
+            let position = project
+                .taste
+                .references
+                .iter()
+                .position(|reference| &reference.id == reference_id)
+                .ok_or_else(|| OpError::ReferenceNotFound(reference_id.clone()))?;
+            project.taste.references.remove(position);
+            Ok(format!("remove_reference {reference_id}"))
+        }
+        Op::SetTasteSummary { summary } => {
+            project.taste.summary = summary.clone();
+            Ok("set_taste_summary".to_owned())
+        }
+        Op::SetClipRegenLock { clip_id, locked } => {
+            let clip = project
+                .find_clip_mut(clip_id)
+                .ok_or_else(|| OpError::ClipNotFound(clip_id.clone()))?;
+            clip.regen_locked = *locked;
+            Ok(format!("set_clip_regen_lock {} {}", clip_id, locked))
+        }
         Op::AddTransition {
             track_id,
             transition,
@@ -1741,6 +1982,127 @@ mod tests {
             ))
             .unwrap();
         assert!(!engine.can_redo());
+    }
+
+    #[test]
+    fn schema_v3_metadata_ops_apply_and_undo() {
+        let mut engine = engine();
+        engine
+            .apply(OpBatch::new(
+                0,
+                vec![add_clip_op(
+                    "V1",
+                    clip("clip-1", 0, 4),
+                    OverlapPolicy::Reject,
+                )],
+            ))
+            .unwrap();
+        let with_clip = engine.project().clone();
+        let batch = OpBatch::new(
+            engine.revision(),
+            vec![
+                Op::SetBrandKit {
+                    kit: BrandKit {
+                        name: "Studio".into(),
+                        palette: vec!["#ffcc00".into()],
+                        caption_style: Some("karaoke".into()),
+                        ..BrandKit::default()
+                    },
+                },
+                Op::AddReviewNote {
+                    note: ReviewNote {
+                        id: ReviewNoteId::new("note-1"),
+                        author: "Alex".into(),
+                        text: "Trim the intro".into(),
+                        at: Some(secs(1)),
+                        clip_id: Some(ClipId::new("clip-1")),
+                        resolved: false,
+                        resolution: None,
+                    },
+                },
+                Op::ResolveReviewNote {
+                    note_id: ReviewNoteId::new("note-1"),
+                    resolution: Some("Cut to two seconds".into()),
+                },
+                Op::AddFutureRule {
+                    rule: FutureRule {
+                        id: FutureRuleId::new("rule-1"),
+                        text: "Keep captions short".into(),
+                        active: true,
+                    },
+                },
+                Op::AddReference {
+                    reference: ReferenceItem {
+                        id: ReferenceId::new("ref-1"),
+                        title: "Hook example".into(),
+                        source: "https://example.com/video".into(),
+                        kind: Some("url".into()),
+                        tags: vec!["hook".into()],
+                        rating: None,
+                        summary: String::new(),
+                        metadata: Params::default(),
+                    },
+                },
+                Op::RateReference {
+                    reference_id: ReferenceId::new("ref-1"),
+                    rating: Some(5),
+                    summary: Some("Fast first frame".into()),
+                },
+                Op::SetTasteSummary {
+                    summary: "Punchy hooks".into(),
+                },
+                Op::SetClipRegenLock {
+                    clip_id: ClipId::new("clip-1"),
+                    locked: true,
+                },
+            ],
+        );
+        engine.apply(batch).unwrap();
+        let after = engine.project().clone();
+        assert_eq!(after.brand_kit.as_ref().unwrap().name, "Studio");
+        assert!(after.review_notes[0].resolved);
+        assert_eq!(
+            after.review_notes[0].resolution.as_deref(),
+            Some("Cut to two seconds")
+        );
+        assert_eq!(after.future_rules.len(), 1);
+        assert_eq!(after.taste.references[0].rating, Some(5));
+        assert_eq!(after.taste.summary, "Punchy hooks");
+        assert!(after.sequence().unwrap().tracks[0].clips[0].regen_locked);
+        assert_eq!(engine.undo().unwrap().action, ActionKind::Undo);
+        assert_eq!(engine.project(), &with_clip);
+        assert_eq!(engine.redo().unwrap().action, ActionKind::Redo);
+        assert_eq!(engine.project(), &after);
+
+        let removals = OpBatch::new(
+            engine.revision(),
+            vec![
+                Op::ClearBrandKit,
+                Op::RemoveReviewNote {
+                    note_id: ReviewNoteId::new("note-1"),
+                },
+                Op::RemoveFutureRule {
+                    rule_id: FutureRuleId::new("rule-1"),
+                },
+                Op::RemoveReference {
+                    reference_id: ReferenceId::new("ref-1"),
+                },
+                Op::SetClipRegenLock {
+                    clip_id: ClipId::new("clip-1"),
+                    locked: false,
+                },
+            ],
+        );
+        engine.apply(removals).unwrap();
+        let cleared = engine.project().clone();
+        assert!(cleared.brand_kit.is_none());
+        assert!(cleared.review_notes.is_empty());
+        assert!(cleared.future_rules.is_empty());
+        assert!(cleared.taste.references.is_empty());
+        assert_eq!(cleared.taste.summary, "Punchy hooks");
+        assert!(!cleared.sequence().unwrap().tracks[0].clips[0].regen_locked);
+        assert_eq!(engine.undo().unwrap().action, ActionKind::Undo);
+        assert_eq!(engine.project(), &after);
     }
 
     #[test]
