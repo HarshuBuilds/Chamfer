@@ -160,7 +160,7 @@ fn palette_covers_all_tools_and_ui_actions_without_project() {
             PaletteKind::Ui(_) => None,
         })
         .collect();
-    assert_eq!(TOOL_NAMES.len(), 54);
+    assert_eq!(TOOL_NAMES.len(), 55);
     assert_eq!(tool_names, TOOL_NAMES, "palette covers every agent tool");
     assert_eq!(entries.len(), 8 + TOOL_NAMES.len());
     assert!(entries[..8].iter().all(|entry| entry.id.starts_with("ui:")));
@@ -388,17 +388,17 @@ fn palette_disabled_reasons_cover_actor_and_preconditions() {
     app.backend.as_mut().expect("backend").human.mode = PermissionMode::ReadOnly;
     assert_eq!(
         reason(&app, "tool:op_apply").as_deref(),
-        Some("mode read_only allows read tools only (tool 'op_apply')")
+        Some("read_only mode allows read tools only; 'op_apply' needs Write access")
     );
     assert!(reason(&app, "ui:undo")
         .unwrap_or_default()
-        .contains("mode read_only allows read tools only (tool 'undo')"));
+        .contains("read_only mode allows read tools only; 'undo'"));
     assert!(reason(&app, "ui:split_at_playhead")
         .unwrap_or_default()
         .contains("read_only"));
     assert!(reason(&app, "ui:export")
         .unwrap_or_default()
-        .contains("mode read_only allows read tools only (tool 'render_start')"));
+        .contains("read_only mode allows read tools only; 'render_start'"));
     assert_eq!(reason(&app, "tool:project_summary"), None);
     assert_eq!(reason(&app, "tool:timeline_get"), None);
     assert_eq!(
@@ -411,7 +411,7 @@ fn palette_disabled_reasons_cover_actor_and_preconditions() {
     let readonly_run = app.palette.last_run.clone().expect("last run");
     assert!(!readonly_run.ok);
     assert!(
-        readonly_run.message.starts_with("Disabled: mode read_only"),
+        readonly_run.message.starts_with("Disabled: read_only mode"),
         "message: {}",
         readonly_run.message
     );
