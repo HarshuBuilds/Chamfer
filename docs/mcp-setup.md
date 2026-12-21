@@ -273,6 +273,11 @@ Example `tools/call` payloads:
 {"name": "render_start", "arguments": {"output": "C:/work/out.mp4", "crf": 20}}
 ```
 
+The desktop command palette's **Copy MCP** button produces exactly this
+JSON-RPC `tools/call` request for the action that ran, and **Copy CLI** gives
+the matching `chamfer tool call` command; see
+[command-palette.md](command-palette.md).
+
 The complete working example is the M2 gate demo:
 `scripts/demo-m2.ps1` and [demos/m2-gate.md](demos/m2-gate.md). The short-form
 recipe workflow is in [shortform-workflows.md](shortform-workflows.md) and
