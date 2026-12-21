@@ -117,6 +117,9 @@ fn export(
         crf: Some(28),
         chunk_frames: Some(60),
         encoder: EncoderChoice::Software,
+        // QC, audio mix, concat, and manifest writing are outside the segment
+        // cache and are not cached (ADR-022); disable QC to isolate cache cost.
+        qc: false,
         ..ExportSettings::new(output)
     };
     let started = Instant::now();
